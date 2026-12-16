@@ -1,0 +1,464 @@
+package com.example.domain.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.IgnoreExtraProperties
+
+enum class MarketCountry(val code: String, val label: String) {
+    BE("BE", "Belgique"),
+    FR("FR", "France"),
+    DE("DE", "Allemagne"),
+    OTHER("OTHER", "Autre");
+
+    companion object {
+        fun fromRaw(raw: String?): MarketCountry =
+            entries.firstOrNull { it.name == raw } ?: BE
+    }
+}
+
+enum class SellerType(val label: String) {
+    PRIVATE("Particulier"),
+    DEALER("Professionnel"),
+    UNKNOWN("Inconnu");
+
+    companion object {
+        fun fromRaw(raw: String?): SellerType =
+            entries.firstOrNull { it.name == raw } ?: UNKNOWN
+    }
+}
+
+enum class CrmStatus(val label: String, val order: Int) {
+    TO_CONTACT("À contacter", 0),
+    VISIT_PLANNED("Visite prévue", 1),
+    NEGOTIATING("En négociation", 2),
+    PURCHASED("Acheté", 3),
+    IN_PREP("En préparation", 4),
+    FOR_SALE("En vente", 5),
+    SOLD("Vendu", 6),
+    ABANDONED("Abandonné", 7);
+
+    companion object {
+        fun fromRaw(raw: String?): CrmStatus =
+            entries.firstOrNull { it.name == raw } ?: TO_CONTACT
+    }
+}
+
+enum class RiskLevel(val label: String) {
+    LOW("Risque faible"),
+    MODERATE("Vigilance modérée"),
+    HIGH("Risque élevé");
+
+    companion object {
+        fun fromRaw(raw: String?): RiskLevel =
+            entries.firstOrNull { it.name == raw } ?: MODERATE
+    }
+}
+
+enum class RiskRecommendation(val label: String) {
+    PROCEED("Poursuivre"),
+    VERIFY("Vérifier avant engagement"),
+    HOLD("Suspendre l'achat");
+
+    companion object {
+        fun fromRaw(raw: String?): RiskRecommendation =
+            entries.firstOrNull { it.name == raw } ?: VERIFY
+    }
+}
+
+enum class ListingSourceFormat {
+    TEXT, CSV, JSON, MANUAL;
+
+    companion object {
+        fun fromRaw(raw: String?): ListingSourceFormat =
+            entries.firstOrNull { it.name == raw } ?: TEXT
+    }
+}
+
+enum class TransactionType(val label: String) {
+    DEPOSIT("Acompte"),
+    PURCHASE("Achat"),
+    SALE("Vente"),
+    REFUND("Remboursement");
+
+    companion object {
+        fun fromRaw(raw: String?): TransactionType =
+            entries.firstOrNull { it.name == raw } ?: PURCHASE
+    }
+}
+
+enum class DocumentType(val label: String) {
+    PHOTO("Photo"),
+    DOCUMENT("Document");
+
+    companion object {
+        fun fromRaw(raw: String?): DocumentType =
+            entries.firstOrNull { it.name == raw } ?: DOCUMENT
+    }
+}
+
+enum class NoteType(val label: String) {
+    NOTE("Note interne"),
+    EXCHANGE("Échange vendeur"),
+    NEGOTIATION_FR("Négo FR"),
+    NEGOTIATION_NL("Négo NL");
+
+    companion object {
+        fun fromRaw(raw: String?): NoteType =
+            entries.firstOrNull { it.name == raw } ?: NOTE
+    }
+}
+
+enum class NotificationSeverity {
+    INFO, WARNING, CRITICAL;
+
+    companion object {
+        fun fromRaw(raw: String?): NotificationSeverity =
+            entries.firstOrNull { it.name == raw } ?: INFO
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val defaultMarket: String = "BE",
+    val targetMarginPercent: Double = 15.0,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Vehicle(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val brand: String = "",
+    val model: String = "",
+    val version: String = "",
+    val year: Int = 2020,
+    val mileageKm: Int = 0,
+    val engine: String = "",
+    val fuel: String = "Essence",
+    val powerHp: Int = 0,
+    val gearbox: String = "Manuelle",
+    val euroStandard: String = "Inconnue",
+    val originCountry: String = "BE",
+    val location: String = "",
+    val sellerType: String = "UNKNOWN",
+    val askingPrice: Double = 0.0,
+    val negotiatedPrice: Double = 0.0,
+    val offeredPrice: Double? = null,
+    val finalPurchasePrice: Double? = null,
+    val salePrice: Double? = null,
+    val resalePrudent: Double = 0.0,
+    val resaleRealistic: Double = 0.0,
+    val resaleAmbitious: Double = 0.0,
+    val travelCost: Double = 0.0,
+    val transportCost: Double = 0.0,
+    val registrationCost: Double = 0.0,
+    val inspectionCost: Double = 0.0,
+    val carPassCost: Double = 0.0,
+    val repairCost: Double = 0.0,
+    val cleaningCost: Double = 0.0,
+    val adminCost: Double = 0.0,
+    val sellingFees: Double = 0.0,
+    val otherCost: Double = 0.0,
+    val crmStatus: String = "TO_CONTACT",
+    val riskScore: Int = 75,
+    val riskLevel: String = "MODERATE",
+    val vin: String = "",
+    val firstRegistration: String = "",
+    val sourcePlatform: String = "Manuel",
+    val listingUrl: String = "",
+    val imageUrl: String = "",
+    val sellerPhone: String = "",
+    val sellerName: String = "",
+    val equipment: List<String> = emptyList(),
+    val missingFields: List<String> = emptyList(),
+    val reminderText: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val displayTitle: String
+        get() = listOf(brand, model, version).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Véhicule sans titre" }
+
+    val statusEnum: CrmStatus
+        get() = CrmStatus.fromRaw(crmStatus)
+
+    val riskLevelEnum: RiskLevel
+        get() = RiskLevel.fromRaw(riskLevel)
+
+    val originEnum: MarketCountry
+        get() = MarketCountry.fromRaw(originCountry)
+
+    val sellerEnum: SellerType
+        get() = SellerType.fromRaw(sellerType)
+
+    fun toCreateMap(uid: String): Map<String, Any> {
+        val raw = mutableMapOf<String, Any?>(
+            "userId" to uid,
+            "brand" to brand.ifBlank { "Inconnu" }.take(80),
+            "model" to model.ifBlank { "Modèle" }.take(80),
+            "version" to version.take(120).ifBlank { null },
+            "year" to year.coerceIn(1950, 2035),
+            "mileageKm" to mileageKm.coerceIn(0, 2_000_000),
+            "engine" to engine.take(80).ifBlank { null },
+            "fuel" to fuel.ifBlank { "Inconnu" }.take(40),
+            "powerHp" to powerHp.coerceIn(0, 2500),
+            "gearbox" to gearbox.take(40).ifBlank { null },
+            "euroStandard" to euroStandard.take(30).ifBlank { null },
+            "originCountry" to if (originCountry in listOf("BE", "FR", "DE", "OTHER")) originCountry else "OTHER",
+            "location" to location.take(120).ifBlank { null },
+            "sellerType" to if (sellerType in listOf("PRIVATE", "DEALER", "UNKNOWN")) sellerType else "UNKNOWN",
+            "askingPrice" to askingPrice.coerceAtLeast(0.0),
+            "negotiatedPrice" to negotiatedPrice.coerceAtLeast(0.0),
+            "offeredPrice" to offeredPrice?.coerceAtLeast(0.0),
+            "finalPurchasePrice" to finalPurchasePrice?.coerceAtLeast(0.0),
+            "salePrice" to salePrice?.coerceAtLeast(0.0),
+            "resalePrudent" to resalePrudent.coerceAtLeast(0.0),
+            "resaleRealistic" to resaleRealistic.coerceAtLeast(0.0),
+            "resaleAmbitious" to resaleAmbitious.coerceAtLeast(0.0),
+            "travelCost" to travelCost.coerceAtLeast(0.0),
+            "transportCost" to transportCost.coerceAtLeast(0.0),
+            "registrationCost" to registrationCost.coerceAtLeast(0.0),
+            "inspectionCost" to inspectionCost.coerceAtLeast(0.0),
+            "carPassCost" to carPassCost.coerceAtLeast(0.0),
+            "repairCost" to repairCost.coerceAtLeast(0.0),
+            "cleaningCost" to cleaningCost.coerceAtLeast(0.0),
+            "adminCost" to adminCost.coerceAtLeast(0.0),
+            "sellingFees" to sellingFees.coerceAtLeast(0.0),
+            "otherCost" to otherCost.coerceAtLeast(0.0),
+            "crmStatus" to CrmStatus.fromRaw(crmStatus).name,
+            "riskScore" to riskScore.coerceIn(0, 100),
+            "riskLevel" to RiskLevel.fromRaw(riskLevel).name,
+            "vin" to vin.take(40).ifBlank { null },
+            "firstRegistration" to firstRegistration.take(40).ifBlank { null },
+            "sourcePlatform" to sourcePlatform.take(80).ifBlank { null },
+            "listingUrl" to listingUrl.take(500).ifBlank { null },
+            "imageUrl" to imageUrl.take(700).ifBlank { null },
+            "sellerPhone" to sellerPhone.take(40).ifBlank { null },
+            "sellerName" to sellerName.take(120).ifBlank { null },
+            "equipment" to equipment.take(40),
+            "missingFields" to missingFields.take(25),
+            "reminderText" to reminderText.take(300).ifBlank { null },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        @Suppress("UNCHECKED_CAST")
+        return raw.filterValues { it != null } as Map<String, Any>
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class Listing(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val sourcePlatform: String = "",
+    val sourceFormat: String = "TEXT",
+    val rawContent: String = "",
+    val extractionMode: String = "GEMINI",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class MarketComparable(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val market: String = "BE",
+    val title: String = "",
+    val year: Int = 2020,
+    val mileageKm: Int = 0,
+    val price: Double = 0.0,
+    val sourceName: String = "Import utilisateur",
+    val sourceUrl: String = "",
+    val region: String = "",
+    val conditionNote: String = "",
+    val importedDate: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class RiskAssessment(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val vigilanceScore: Int = 75,
+    val riskLevel: String = "MODERATE",
+    val recommendation: String = "VERIFY",
+    val detectedFlags: List<String> = emptyList(),
+    val triggeredMotifs: List<String> = emptyList(),
+    val pendingVerifications: List<String> = emptyList(),
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class VehicleCheck(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val checkKey: String = "",
+    val label: String = "",
+    val completed: Boolean = false,
+    val detailNote: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Expense(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val category: String = "",
+    val label: String = "",
+    val amount: Double = 0.0,
+    val country: String = "BE",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Transaction(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val txType: String = "PURCHASE",
+    val amount: Double = 0.0,
+    val counterparty: String = "",
+    val reference: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DocumentItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val docType: String = "DOCUMENT",
+    val title: String = "",
+    val uriString: String = "",
+    val mimeType: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Note(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val noteType: String = "NOTE",
+    val content: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class NotificationItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val vehicleId: String = "",
+    val severity: String = "INFO",
+    val title: String = "",
+    val message: String = "",
+    val readFlag: Boolean = false,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+data class LiveWebListing(
+    val id: String,
+    val title: String,
+    val brand: String,
+    val model: String,
+    val version: String = "",
+    val year: Int = 2020,
+    val mileageKm: Int = 0,
+    val fuel: String = "À vérifier",
+    val gearbox: String = "À vérifier",
+    val powerHp: Int = 0,
+    val askingPrice: Double = 0.0,
+    val originCountry: String = "BE",
+    val location: String = "",
+    val sellerType: String = "UNKNOWN",
+    val sourcePlatform: String = "",
+    val sourceDomain: String = "",
+    val listingUrl: String = "",
+    val imageUrl: String = "",
+    val sellerPhone: String = "",
+    val sellerName: String = "",
+    val summary: String = "",
+    val isCommercialOrUtility: Boolean = false,
+    val isFreshDrop: Boolean = false
+) {
+    fun toVehicle(targetMarginPercent: Double = 15.0): Vehicle {
+        val safeOrigin = if (originCountry.uppercase() in listOf("BE", "FR", "DE")) originCountry.uppercase() else "OTHER"
+        val safeAsking = askingPrice.coerceAtLeast(0.0)
+        val strategy = com.example.domain.engine.ProfitabilityEngine.suggestDealStrategy(
+            askingPrice = safeAsking,
+            targetMarginPercent = targetMarginPercent,
+            originCountry = safeOrigin
+        )
+        val realist = strategy.targetResaleClient
+        val prudent = com.example.domain.engine.ProfitabilityEngine.roundPsychologicalRetailPrice(realist * 0.94)
+        val ambitious = com.example.domain.engine.ProfitabilityEngine.roundPsychologicalRetailPrice(realist * 1.06)
+
+        return Vehicle(
+            brand = brand.ifBlank { title.split(" ").firstOrNull() ?: "Véhicule" },
+            model = model.ifBlank { title.split(" ").drop(1).take(2).joinToString(" ").ifBlank { "Modèle" } },
+            version = version,
+            year = year.coerceIn(1990, 2027),
+            mileageKm = mileageKm.coerceAtLeast(0),
+            fuel = fuel.ifBlank { "À vérifier" },
+            powerHp = powerHp.coerceAtLeast(0),
+            gearbox = gearbox.ifBlank { "À vérifier" },
+            originCountry = safeOrigin,
+            location = location,
+            sellerType = if (sellerType in listOf("PRIVATE", "DEALER", "UNKNOWN")) sellerType else "UNKNOWN",
+            askingPrice = safeAsking,
+            negotiatedPrice = strategy.recommendedNegotiatedBuy,
+            resalePrudent = prudent,
+            resaleRealistic = realist,
+            resaleAmbitious = ambitious,
+            sourcePlatform = sourcePlatform.ifBlank { sourceDomain.ifBlank { "Web Live" } },
+            listingUrl = listingUrl,
+            imageUrl = imageUrl,
+            sellerPhone = sellerPhone,
+            sellerName = sellerName,
+            missingFields = buildList {
+                if (askingPrice <= 0.0) add("Prix demandé")
+                if (mileageKm <= 0) add("Kilométrage")
+                add("VIN (17 caractères)")
+                add("Norme Euro")
+            }
+        )
+    }
+}
+
+data class LiveWebSearchResult(
+    val queryUsed: String,
+    val listings: List<LiveWebListing>,
+    val verifiedWebSources: List<String>,
+    val searchQueriesExecuted: List<String>
+)
+

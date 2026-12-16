@@ -1,0 +1,1183 @@
+package com.example.data.marketplace
+
+import android.util.Log
+import com.example.domain.engine.ListingParserEngine
+import com.example.domain.model.LiveWebListing
+import com.example.domain.model.LiveWebSearchResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.xml.sax.InputSource
+import java.io.StringReader
+import java.net.URLEncoder
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import javax.xml.parsers.DocumentBuilderFactory
+
+private const val TAG = "LiveMarketplaceFetcher"
+
+/**
+ * Fetches real, current automotive & commercial listings over HTTPS from public
+ * European portals (JSON-LD / Next.js SSR / HTML cards) and public web search RSS/HTML feeds.
+ * Never fabricates or mocks listings.
+ */
+object LiveMarketplaceFetcher {
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .callTimeout(11, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private fun isGenericBrowseQuery(query: String): Boolean {
+        val lower = query.trim().lowercase()
+        return lower.isBlank() ||
+            "bonnes affaires" in lower ||
+            lower in setOf(
+                "voiture occasion",
+                "voitures occasion",
+                "toutes les annonces",
+                "tous",
+                "auto occasion"
+            )
+    }
+
+    private fun logWarn(msg: String, t: Throwable? = null) {
+        runCatching {
+            if (t != null) Log.w(TAG, msg, t) else Log.w(TAG, msg)
+        }
+    }
+
+    private fun logDebug(msg: String) {
+        runCatching { Log.d(TAG, msg) }
+    }
+
+    suspend fun fetchMultiSiteListings(
+        query: String,
+        countryFilter: String,
+        maxBudget: String,
+        includeCommercial: Boolean
+    ): Result<LiveWebSearchResult> = withContext(Dispatchers.IO) {
+        val rawTrimmed = query.trim()
+        val isGeneric = isGenericBrowseQuery(rawTrimmed)
+        val searchKeyword = if (isGeneric) "" else rawTrimmed
+        val displayQuery = rawTrimmed.ifBlank { "Toutes opportunités auto & utilitaires" }
+        val budgetInt = maxBudget.trim().toIntOrNull()
+        val encodedQuery = if (searchKeyword.isNotBlank()) URLEncoder.encode(searchKeyword, "UTF-8") else ""
+        val webSearchTerm = if (searchKeyword.isNotBlank()) searchKeyword else "Volkswagen OR BMW OR Audi OR Peugeot OR Renault"
+
+        val tasks = buildList<Pair<String, suspend () -> List<LiveWebListing>>> {
+            val upperCountry = countryFilter.uppercase()
+
+            // 1. Public multi-site Bing Search RSS feeds + Direct Portals (BE)
+            if (upperCountry == "TOUS" || upperCountry == "BE") {
+                add("bing_be" to {
+                    fetchBingRss(
+                        searchQuery = "($webSearchTerm) (site:autoscout24.be/fr/offres OR site:2ememain.be/v/autos OR site:gocar.be/fr/voitures OR site:autovlan.be) -actu -essai -conseils",
+                        defaultCountry = "BE",
+                        budgetInt = budgetInt
+                    )
+                })
+                add("autoscout_be" to {
+                    val qParam = if (encodedQuery.isNotBlank()) "&q=$encodedQuery" else ""
+                    val priceParam = budgetInt?.let { "&priceto=$it" }.orEmpty()
+                    fetchPortalHtml(
+                        url = "https://www.autoscout24.be/fr/lst?sort=age&desc=1&cy=B&atype=C$qParam$priceParam",
+                        sourceName = "AutoScout24.be",
+                        domain = "autoscout24.be",
+                        country = "BE"
+                    )
+                })
+                add("2ememain_be" to {
+                    val url = if (encodedQuery.isNotBlank()) {
+                        "https://www.2ememain.be/l/autos/q/$encodedQuery/"
+                    } else {
+                        "https://www.2ememain.be/l/autos/"
+                    }
+                    fetchPortalHtml(
+                        url = url,
+                        sourceName = "2ememain.be",
+                        domain = "2ememain.be",
+                        country = "BE"
+                    )
+                })
+                add("gocar_be" to {
+                    val url = if (encodedQuery.isNotBlank()) {
+                        "https://www.gocar.be/fr/voitures-d-occasion?q=$encodedQuery"
+                    } else {
+                        "https://www.gocar.be/fr/voitures-d-occasion"
+                    }
+                    fetchPortalHtml(
+                        url = url,
+                        sourceName = "Gocar.be",
+                        domain = "gocar.be",
+                        country = "BE"
+                    )
+                })
+            }
+
+            // 2. FR portals & search RSS
+            if (upperCountry == "TOUS" || upperCountry == "FR") {
+                add("bing_fr" to {
+                    fetchBingRss(
+                        searchQuery = "($webSearchTerm) (site:leboncoin.fr/ad/voitures OR site:lacentrale.fr/auto-occasion-annonce OR site:autoscout24.fr/offres OR site:paruvendu.fr/a/voiture-occasion) -actu -essai -guide",
+                        defaultCountry = "FR",
+                        budgetInt = budgetInt
+                    )
+                })
+                add("autoscout_fr" to {
+                    val qParam = if (encodedQuery.isNotBlank()) "&q=$encodedQuery" else ""
+                    val priceParam = budgetInt?.let { "&priceto=$it" }.orEmpty()
+                    fetchPortalHtml(
+                        url = "https://www.autoscout24.fr/lst?sort=age&desc=1&cy=F&atype=C$qParam$priceParam",
+                        sourceName = "AutoScout24.fr",
+                        domain = "autoscout24.fr",
+                        country = "FR"
+                    )
+                })
+                add("paruvendu_fr" to {
+                    val url = if (encodedQuery.isNotBlank()) {
+                        "https://www.paruvendu.fr/auto-moto/listefo/default/default?kw=$encodedQuery"
+                    } else {
+                        "https://www.paruvendu.fr/auto-moto/listefo/default/default"
+                    }
+                    fetchPortalHtml(
+                        url = url,
+                        sourceName = "ParuVendu",
+                        domain = "paruvendu.fr",
+                        country = "FR"
+                    )
+                })
+            }
+
+            // 3. DE / NL portals & search RSS
+            if (upperCountry == "TOUS" || upperCountry == "DE" || upperCountry == "NL") {
+                add("bing_de_nl" to {
+                    val proExtra = if (includeCommercial) " OR site:truckscout24.de" else ""
+                    fetchBingRss(
+                        searchQuery = "($webSearchTerm) (site:mobile.de/fahrzeuge OR site:kleinanzeigen.de/s-anzeige OR site:autoscout24.de/angebote OR site:marktplaats.nl/v/auto-s$proExtra) -news -ratgeber -test",
+                        defaultCountry = if (upperCountry == "NL") "NL" else "DE",
+                        budgetInt = budgetInt
+                    )
+                })
+                add("kleinanzeigen_de" to {
+                    val url = if (encodedQuery.isNotBlank()) {
+                        "https://www.kleinanzeigen.de/s-autos/$encodedQuery/k0c216"
+                    } else {
+                        "https://www.kleinanzeigen.de/s-autos/c216"
+                    }
+                    fetchPortalHtml(
+                        url = url,
+                        sourceName = "Kleinanzeigen",
+                        domain = "kleinanzeigen.de",
+                        country = "DE"
+                    )
+                })
+                add("autoscout_de" to {
+                    val qParam = if (encodedQuery.isNotBlank()) "&q=$encodedQuery" else ""
+                    val priceParam = budgetInt?.let { "&priceto=$it" }.orEmpty()
+                    fetchPortalHtml(
+                        url = "https://www.autoscout24.de/lst?sort=age&desc=1&cy=D&atype=C$qParam$priceParam",
+                        sourceName = "AutoScout24.de",
+                        domain = "autoscout24.de",
+                        country = "DE"
+                    )
+                })
+            }
+
+            // 4. Commercial vehicles & utility portals
+            if (includeCommercial) {
+                add("bing_pro" to {
+                    val proQuery = if (searchKeyword.isNotBlank()) {
+                        "($searchKeyword utilitaire OR fourgon)"
+                    } else {
+                        "(utilitaire OR fourgon OR Sprinter OR Trafic OR Transit)"
+                    }
+                    fetchBingRss(
+                        searchQuery = "$proQuery (site:autoscout24.be OR site:2ememain.be OR site:leboncoin.fr OR site:truckscout24.de)",
+                        defaultCountry = if (upperCountry == "TOUS") "BE" else upperCountry,
+                        budgetInt = budgetInt
+                    )
+                })
+            }
+
+            // 5. Public Facebook Marketplace & public Facebook auto groups indexed on the web
+            add("bing_fb_public" to {
+                val geoTerm = when (upperCountry) {
+                    "BE" -> "Belgique"
+                    "FR" -> "France"
+                    "DE" -> "Allemagne"
+                    "NL" -> "Nederland"
+                    else -> "Belgique OR France OR Allemagne"
+                }
+                val fbTerm = if (searchKeyword.isNotBlank()) searchKeyword else "voiture occasion OR auto"
+                fetchBingRss(
+                    searchQuery = "($fbTerm) ($geoTerm) (site:facebook.com/marketplace OR site:facebook.com/groups)",
+                    defaultCountry = if (upperCountry == "TOUS") "BE" else upperCountry,
+                    budgetInt = budgetInt
+                )
+            })
+
+            // 6. DuckDuckGo Lite HTML backup across all sites
+            add("ddg_all" to {
+                val siteClause = when (upperCountry) {
+                    "BE" -> "site:autoscout24.be OR site:2ememain.be OR site:gocar.be OR site:autovlan.be"
+                    "FR" -> "site:leboncoin.fr OR site:lacentrale.fr OR site:autoscout24.fr OR site:paruvendu.fr"
+                    "DE" -> "site:mobile.de OR site:kleinanzeigen.de OR site:autoscout24.de"
+                    "NL" -> "site:marktplaats.nl OR site:autoscout24.nl"
+                    else -> "site:autoscout24.be OR site:2ememain.be OR site:leboncoin.fr OR site:lacentrale.fr OR site:mobile.de OR site:kleinanzeigen.de OR site:marktplaats.nl"
+                }
+                val ddgTerm = if (searchKeyword.isNotBlank()) searchKeyword else "occasion Golf BMW Peugeot"
+                fetchDuckDuckGoLite("$ddgTerm ($siteClause)", budgetInt)
+            })
+        }
+
+        val errors = mutableListOf<Throwable>()
+        val results = coroutineScope {
+            tasks.map { (name, block) ->
+                async {
+                    try {
+                        block()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        logWarn("Source $name failed: ${t.message}")
+                        synchronized(errors) { errors.add(t) }
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+
+        val baseFiltered = results
+            .asSequence()
+            .filter { it.title.isNotBlank() && it.listingUrl.startsWith("http") }
+            .filterNot { isEditorialOrNewsResult(it.listingUrl, it.title, it.summary) }
+            .filter { item ->
+                budgetInt == null || item.askingPrice <= 0.0 || item.askingPrice <= budgetInt
+            }
+            .distinctBy { it.listingUrl.substringBefore("?").lowercase() }
+            .distinctBy { "${it.title.lowercase().take(48)}_${it.sourcePlatform.lowercase()}" }
+            .toList()
+
+        val pricedOrFb = baseFiltered.filter {
+            it.askingPrice >= 400.0 || "facebook" in it.sourceDomain.lowercase()
+        }
+        val orderedPool = if (pricedOrFb.size >= 5) pricedOrFb else baseFiltered
+        val filtered = orderedPool
+            .sortedByDescending { listingRelevanceScore(it) }
+            .take(75)
+
+        if (filtered.isEmpty()) {
+            val isOffline = errors.any { it is UnknownHostException } && errors.size == tasks.size
+            val msg = if (isOffline) {
+                "Connexion Internet indisponible sur l'appareil/émulateur. Activez le réseau et réessayez."
+            } else {
+                "Aucune offre récupérée sur les portails web pour « $displayQuery ». Essayez un mot-clé plus large (ex: Golf, BMW, Renault)."
+            }
+            Result.failure(IllegalStateException(msg))
+        } else {
+            val enriched = enrichListingsMetadata(filtered)
+            val sources = enriched.map { it.sourceDomain.ifBlank { it.sourcePlatform } }.distinct()
+            Result.success(
+                LiveWebSearchResult(
+                    queryUsed = displayQuery,
+                    listings = enriched,
+                    verifiedWebSources = sources,
+                    searchQueriesExecuted = listOf(displayQuery)
+                )
+            )
+        }
+    }
+
+    private fun executeGet(url: String): String? {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "fr-BE,fr;q=0.9,nl;q=0.8,de;q=0.7,en;q=0.6")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                logDebug("HTTP ${response.code} for $url")
+                return null
+            }
+            return response.body?.string()
+        }
+    }
+
+    private fun fetchBingRss(
+        searchQuery: String,
+        defaultCountry: String,
+        budgetInt: Int?
+    ): List<LiveWebListing> {
+        val encoded = URLEncoder.encode(searchQuery, "UTF-8")
+        val xml = executeGet("https://www.bing.com/search?format=rss&count=25&q=$encoded") ?: return emptyList()
+        return parseBingRssXml(xml, defaultCountry, budgetInt)
+    }
+
+    internal fun parseBingRssXml(
+        xml: String,
+        defaultCountry: String,
+        budgetInt: Int? = null
+    ): List<LiveWebListing> {
+        val items = mutableListOf<LiveWebListing>()
+        runCatching {
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                isExpandEntityReferences = false
+            }
+            val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+            val itemNodes = doc.getElementsByTagName("item")
+            for (idx in 0 until itemNodes.length) {
+                val node = itemNodes.item(idx) as? org.w3c.dom.Element ?: continue
+                val title = decodeHtml(node.getElementsByTagName("title").item(0)?.textContent.orEmpty())
+                val link = node.getElementsByTagName("link").item(0)?.textContent.orEmpty().trim()
+                val rawDesc = node.getElementsByTagName("description").item(0)?.textContent.orEmpty()
+                val description = decodeHtml(rawDesc)
+                val mediaThumb = (node.getElementsByTagName("media:thumbnail").item(0) as? org.w3c.dom.Element)
+                    ?.getAttribute("url").orEmpty()
+                val mediaContent = (node.getElementsByTagName("media:content").item(0) as? org.w3c.dom.Element)
+                    ?.getAttribute("url").orEmpty()
+                val enclosureUrl = (node.getElementsByTagName("enclosure").item(0) as? org.w3c.dom.Element)
+                    ?.takeIf { it.getAttribute("type").startsWith("image") || it.getAttribute("url").contains(Regex("\\.(jpe?g|png|webp)", RegexOption.IGNORE_CASE)) }
+                    ?.getAttribute("url").orEmpty()
+                val imgInDesc = extractImgFromHtmlFragment(rawDesc, link)
+                val rssImage = listOf(mediaThumb, mediaContent, enclosureUrl, imgInDesc)
+                    .map { resolveUrl(link, it) }
+                    .firstOrNull { isLikelyListingPhotoUrl(it) }
+                    .orEmpty()
+
+                if (link.startsWith("http") && title.isNotBlank()) {
+                    val listing = buildListingFromSearchResult(
+                        idPrefix = "rss_$idx",
+                        title = title,
+                        url = link,
+                        snippet = description,
+                        fallbackCountry = defaultCountry,
+                        imageUrl = rssImage
+                    )
+                    if (listing != null && (budgetInt == null || listing.askingPrice <= 0.0 || listing.askingPrice <= budgetInt)) {
+                        items.add(listing)
+                    }
+                }
+            }
+        }.onFailure {
+            logWarn("Failed parsing Bing RSS XML", it)
+        }
+        return items
+    }
+
+    private fun fetchDuckDuckGoLite(query: String, budgetInt: Int?): List<LiveWebListing> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val html = executeGet("https://lite.duckduckgo.com/lite/?q=$encoded") ?: return emptyList()
+        return parseDuckDuckGoLiteHtml(html, budgetInt)
+    }
+
+    internal fun parseDuckDuckGoLiteHtml(html: String, budgetInt: Int? = null): List<LiveWebListing> {
+        val anchorRegex = Regex(
+            """<a\b([^>]*)>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val hrefRegex = Regex(
+            """href=['"]([^'"]+)['"]""",
+            RegexOption.IGNORE_CASE
+        )
+        val snippetRegex = Regex(
+            """<td[^>]+class=['"][^'"]*result-snippet[^'"]*['"][^>]*>(.*?)</td>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val links = anchorRegex.findAll(html)
+            .filter { "result-link" in it.groupValues[1].lowercase() }
+            .toList()
+        val snippets = snippetRegex.findAll(html).map { stripTags(it.groupValues[1]) }.toList()
+
+        return links.take(25).mapIndexedNotNull { idx, match ->
+            val attrs = match.groupValues[1]
+            val rawUrl = decodeHtml(hrefRegex.find(attrs)?.groupValues?.get(1).orEmpty()).trim()
+            if (rawUrl.isBlank()) return@mapIndexedNotNull null
+            val actualUrl = extractTargetUrl(rawUrl)
+            val title = stripTags(match.groupValues[2])
+            val snippet = snippets.getOrNull(idx).orEmpty()
+            val listing = buildListingFromSearchResult(
+                idPrefix = "ddg_$idx",
+                title = title,
+                url = actualUrl,
+                snippet = snippet,
+                fallbackCountry = "BE"
+            )
+            if (listing != null && (budgetInt == null || listing.askingPrice <= 0.0 || listing.askingPrice <= budgetInt)) {
+                listing
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun fetchPortalHtml(
+        url: String,
+        sourceName: String,
+        domain: String,
+        country: String
+    ): List<LiveWebListing> {
+        val html = executeGet(url) ?: return emptyList()
+        return parsePortalHtml(html, url, sourceName, domain, country)
+    }
+
+    internal fun parsePortalHtml(
+        html: String,
+        baseUrl: String,
+        sourceName: String,
+        domain: String,
+        country: String
+    ): List<LiveWebListing> {
+        val collected = mutableListOf<LiveWebListing>()
+
+        // 1. Parse JSON-LD structured Vehicle/Car/Offer/ItemList blocks
+        val jsonLdRegex = Regex(
+            """<script[^>]*type=['"]application/ld\+json['"][^>]*>(.*?)</script>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        jsonLdRegex.findAll(html).forEach { match ->
+            val rawJson = match.groupValues[1].trim()
+            collected += extractListingsFromJsonLd(rawJson, baseUrl, sourceName, domain, country)
+        }
+
+        // 2. Parse Next.js __NEXT_DATA__ if present (AutoScout24 / 2ememain / Marktplaats)
+        val nextDataRegex = Regex(
+            """<script[^>]*id=['"]__NEXT_DATA__['"][^>]*>(.*?)</script>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        nextDataRegex.findAll(html).firstOrNull()?.let { match ->
+            collected += extractListingsFromNextData(match.groupValues[1], baseUrl, sourceName, domain, country)
+        }
+
+        // 3. Fallback anchor + price extraction on SSR cards (Kleinanzeigen / Gocar / AutoScout / 2ememain)
+        if (collected.isEmpty()) {
+            collected += extractListingsFromHtmlCards(html, baseUrl, sourceName, domain, country)
+        }
+
+        return collected.take(25)
+    }
+
+    private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private fun JsonObject.str(key: String): String =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+
+    private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+
+    private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
+
+    private fun JsonObject.doubleVal(key: String): Double? =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.let { prim ->
+            prim.doubleOrNull ?: prim.contentOrNull?.replace(Regex("[^0-9.]"), "")?.toDoubleOrNull()
+        }
+
+    private fun JsonObject.intVal(key: String): Int? =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.let { prim ->
+            prim.intOrNull ?: prim.contentOrNull?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
+        }
+
+    internal fun extractListingsFromJsonLd(
+        rawJson: String,
+        baseUrl: String,
+        sourceName: String,
+        domain: String,
+        country: String
+    ): List<LiveWebListing> {
+        val out = mutableListOf<LiveWebListing>()
+        runCatching {
+            val element: JsonElement = jsonParser.parseToJsonElement(rawJson.trim())
+            when (element) {
+                is JsonArray -> element.forEach { el ->
+                    (el as? JsonObject)?.let {
+                        out += parseJsonLdObject(it, baseUrl, sourceName, domain, country)
+                    }
+                }
+                is JsonObject -> out += parseJsonLdObject(element, baseUrl, sourceName, domain, country)
+                else -> Unit
+            }
+        }
+        return out
+    }
+
+    private fun parseJsonLdObject(
+        obj: JsonObject,
+        baseUrl: String,
+        sourceName: String,
+        domain: String,
+        country: String
+    ): List<LiveWebListing> {
+        val out = mutableListOf<LiveWebListing>()
+        val itemList = obj.arr("itemListElement")
+        if (itemList != null) {
+            itemList.forEachIndexed { i, el ->
+                val elObj = el as? JsonObject ?: return@forEachIndexed
+                val inner = elObj.obj("item") ?: elObj
+                listingFromJsonLdItem(inner, i, baseUrl, sourceName, domain, country)?.let(out::add)
+            }
+            return out
+        }
+        val graph = obj.arr("@graph")
+        if (graph != null) {
+            graph.forEach { el ->
+                (el as? JsonObject)?.let {
+                    out += parseJsonLdObject(it, baseUrl, sourceName, domain, country)
+                }
+            }
+            return out
+        }
+        listingFromJsonLdItem(obj, 0, baseUrl, sourceName, domain, country)?.let(out::add)
+        return out
+    }
+
+    private fun listingFromJsonLdItem(
+        obj: JsonObject,
+        idx: Int,
+        baseUrl: String,
+        sourceName: String,
+        domain: String,
+        country: String
+    ): LiveWebListing? {
+        val type = obj.str("@type")
+        if (type !in listOf("Car", "Vehicle", "Product", "Offer", "ClassifiedAd", "")) {
+            if (!obj.containsKey("offers") && !obj.containsKey("mileageFromOdometer")) return null
+        }
+        val name = obj.str("name").trim()
+        if (name.length < 4) return null
+
+        val offersObj = obj.obj("offers") ?: obj.arr("offers")?.firstOrNull() as? JsonObject
+        val rawUrl = obj.str("url").ifBlank { offersObj?.str("url").orEmpty() }
+        val fullUrl = resolveUrl(baseUrl, rawUrl).ifBlank { baseUrl }
+        val price = offersObj?.doubleVal("price")?.takeIf { !it.isNaN() && it > 0.0 }
+            ?: obj.doubleVal("price")?.takeIf { !it.isNaN() && it > 0.0 }
+            ?: 0.0
+
+        val mileage = obj.obj("mileageFromOdometer")?.intVal("value")
+            ?: obj.intVal("mileageFromOdometer")
+            ?: 0
+
+        val description = obj.str("description")
+        val heuristic = ListingParserEngine.parseFromTextHeuristic("$name $description", sourceName)
+        val v = heuristic.vehicle
+        val finalPrice = if (price > 0.0) price else v.askingPrice
+        val finalKm = if (mileage > 0) mileage else v.mileageKm
+        val year = obj.str("vehicleModelDate").toIntOrNull()
+            ?: obj.intVal("productionDate")?.takeIf { it in 1990..2027 }
+            ?: v.year
+
+        val ldImage = extractJsonImageField(obj["image"], fullUrl)
+            .ifBlank { extractJsonImageField(offersObj?.get("image"), fullUrl) }
+        val sellerObj = obj.obj("seller") ?: offersObj?.obj("seller")
+        val ldPhone = normalizeSellerPhone(
+            sellerObj?.str("telephone")
+                ?.ifBlank { obj.str("telephone") }
+                ?.ifBlank { extractSellerPhone(description) }
+                .orEmpty()
+        )
+        val ldSellerName = sellerObj?.str("name").orEmpty().take(80)
+
+        return LiveWebListing(
+            id = "ld_${domain.hashCode()}_${idx}_${name.hashCode()}",
+            title = decodeHtml(name),
+            brand = obj.obj("brand")?.str("name").orEmpty().ifBlank { obj.str("brand").ifBlank { v.brand } },
+            model = obj.str("model").ifBlank { v.model },
+            version = "",
+            year = year,
+            mileageKm = finalKm,
+            fuel = obj.str("fuelType").ifBlank { v.fuel },
+            gearbox = obj.str("vehicleTransmission").ifBlank { v.gearbox },
+            powerHp = v.powerHp,
+            askingPrice = finalPrice,
+            originCountry = country,
+            location = "",
+            sellerType = v.sellerType,
+            sourcePlatform = sourceName,
+            sourceDomain = domain,
+            listingUrl = fullUrl,
+            imageUrl = ldImage,
+            sellerPhone = ldPhone,
+            sellerName = ldSellerName,
+            summary = decodeHtml(description).take(140)
+                .ifBlank { "Annonce en direct sur $sourceName ($country)." },
+            isCommercialOrUtility = isCommercialText("$name $sourceName")
+        )
+    }
+
+    private fun extractListingsFromNextData(
+        rawJson: String,
+        baseUrl: String,
+        sourceName: String,
+        domain: String,
+        country: String
+    ): List<LiveWebListing> {
+        val out = mutableListOf<LiveWebListing>()
+        runCatching {
+            val root = jsonParser.parseToJsonElement(rawJson).jsonObject
+            val pageProps = root.obj("props")?.obj("pageProps") ?: return emptyList()
+            val arrays = listOfNotNull(
+                pageProps.arr("listings"),
+                pageProps.arr("ads"),
+                pageProps.obj("searchRequestAndResponse")?.arr("listings")
+            )
+            arrays.forEach { arr ->
+                for (i in 0 until minOf(arr.size, 25)) {
+                    val item = arr[i] as? JsonObject ?: continue
+                    val vehicleObj = item.obj("vehicle")
+                    val make = vehicleObj?.str("make").orEmpty()
+                    val model = vehicleObj?.str("model").orEmpty()
+                    val version = vehicleObj?.str("modelVersionInput").orEmpty()
+                    val title = item.str("title").ifBlank {
+                        "$make $model $version".trim()
+                    }
+                    if (title.length < 4) continue
+
+                    val rawUrl = item.str("url").ifBlank { item.str("vipUrl") }
+                    val priceInfoObj = item.obj("priceInfo")
+                    val priceRaw = item.obj("price")?.str("priceFormatted")
+                        ?: priceInfoObj?.intVal("priceCents")?.let { (it / 100).toString() }
+                        ?: item.str("price")
+                    val combinedText = "$title $priceRaw ${vehicleObj?.toString().orEmpty()}"
+                    val heuristic = ListingParserEngine.parseFromTextHeuristic(combinedText, sourceName)
+                    val v = heuristic.vehicle
+                    val parsedPrice = priceRaw.replace(Regex("[^0-9]"), "").toDoubleOrNull() ?: v.askingPrice
+
+                    val locCity = item.obj("location")?.str("city").orEmpty()
+                    val fullListingUrl = resolveUrl(baseUrl, rawUrl).ifBlank { baseUrl }
+                    val nextImage = listOfNotNull(
+                        item["images"],
+                        item["imageUrls"],
+                        item["pictures"],
+                        item["thumbnail"],
+                        item["image"],
+                        vehicleObj?.get("images")
+                    ).firstNotNullOfOrNull { el ->
+                        extractJsonImageField(el, fullListingUrl).takeIf(String::isNotBlank)
+                    }.orEmpty()
+
+                    val sellerObj = item.obj("seller") ?: item.obj("sellerInfo") ?: item.obj("contact")
+                    val nextPhone = normalizeSellerPhone(
+                        sellerObj?.str("phone")
+                            ?.ifBlank { sellerObj.str("phoneNumber") }
+                            ?.ifBlank { sellerObj.str("telephone") }
+                            ?.ifBlank { item.str("phone") }
+                            ?.ifBlank { extractSellerPhone(item.str("description")) }
+                            .orEmpty()
+                    )
+                    val nextSellerName = sellerObj?.str("companyName")
+                        ?.ifBlank { sellerObj.str("name") }
+                        ?.ifBlank { item.str("sellerName") }
+                        .orEmpty()
+                        .take(80)
+
+                    out.add(
+                        LiveWebListing(
+                            id = "nxt_${domain.hashCode()}_${i}_${title.hashCode()}",
+                            title = decodeHtml(title),
+                            brand = make.ifBlank { v.brand },
+                            model = model.ifBlank { v.model },
+                            version = version,
+                            year = v.year,
+                            mileageKm = v.mileageKm,
+                            fuel = v.fuel,
+                            gearbox = v.gearbox,
+                            powerHp = v.powerHp,
+                            askingPrice = parsedPrice,
+                            originCountry = country,
+                            location = locCity,
+                            sellerType = v.sellerType,
+                            sourcePlatform = sourceName,
+                            sourceDomain = domain,
+                            listingUrl = fullListingUrl,
+                            imageUrl = nextImage,
+                            sellerPhone = nextPhone,
+                            sellerName = nextSellerName,
+                            summary = "Annonce directe $sourceName — touchez pour ouvrir ou calculer la marge.",
+                            isCommercialOrUtility = isCommercialText(title)
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    private fun extractListingsFromHtmlCards(
+        html: String,
+        baseUrl: String,
+        sourceName: String,
+        domain: String,
+        country: String
+    ): List<LiveWebListing> {
+        val articleRegex = Regex(
+            """<(?:article|li)[^>]*>(.*?)</(?:article|li)>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val anchorRegex = Regex(
+            """<a[^>]+href=['"]([^'"]+)['"][^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val out = mutableListOf<LiveWebListing>()
+        articleRegex.findAll(html).take(60).forEachIndexed { idx, block ->
+            val blockHtml = block.groupValues[1]
+            val text = stripTags(blockHtml)
+            if (text.length < 20 || !text.contains("€")) return@forEachIndexed
+            val anchor = anchorRegex.find(blockHtml) ?: return@forEachIndexed
+            val href = anchor.groupValues[1]
+            val title = stripTags(anchor.groupValues[2]).ifBlank {
+                text.lineSequence().firstOrNull { it.length > 6 }.orEmpty()
+            }
+            if (title.length < 6) return@forEachIndexed
+            val heuristic = ListingParserEngine.parseFromTextHeuristic(text, sourceName)
+            val v = heuristic.vehicle
+            if (v.askingPrice <= 0.0) return@forEachIndexed
+            val fullUrl = resolveUrl(baseUrl, href).ifBlank { baseUrl }
+            val cardImg = extractImgFromHtmlFragment(blockHtml, fullUrl)
+            val cardPhone = extractSellerPhone(blockHtml)
+            out.add(
+                LiveWebListing(
+                    id = "card_${domain.hashCode()}_${idx}_${title.hashCode()}",
+                    title = title.take(100),
+                    brand = v.brand.takeIf { it != "À préciser" } ?: title.split(" ").firstOrNull().orEmpty(),
+                    model = v.model.takeIf { it != "À préciser" } ?: "",
+                    version = "",
+                    year = v.year,
+                    mileageKm = v.mileageKm,
+                    fuel = v.fuel,
+                    gearbox = v.gearbox,
+                    powerHp = v.powerHp,
+                    askingPrice = v.askingPrice,
+                    originCountry = country,
+                    location = v.location,
+                    sellerType = v.sellerType,
+                    sourcePlatform = sourceName,
+                    sourceDomain = domain,
+                    listingUrl = fullUrl,
+                    imageUrl = cardImg,
+                    sellerPhone = cardPhone,
+                    summary = text.take(130),
+                    isCommercialOrUtility = isCommercialText(text)
+                )
+            )
+        }
+        return out
+    }
+
+    private fun buildListingFromSearchResult(
+        idPrefix: String,
+        title: String,
+        url: String,
+        snippet: String,
+        fallbackCountry: String,
+        imageUrl: String = ""
+    ): LiveWebListing? {
+        if (isEditorialOrNewsResult(url, title, snippet)) return null
+        val domain = extractDomain(url)
+        val platform = prettyPlatformName(domain, url)
+        val country = inferCountryFromDomain(domain, fallbackCountry)
+        val combined = "$title. $snippet"
+        val heuristic = ListingParserEngine.parseFromTextHeuristic(combined, platform)
+        val v = heuristic.vehicle
+        val extractedPhone = extractSellerPhone(combined)
+
+        return LiveWebListing(
+            id = "${idPrefix}_${url.hashCode()}",
+            title = title.take(120),
+            brand = v.brand.takeIf { it != "À préciser" } ?: title.split(" ").firstOrNull().orEmpty(),
+            model = v.model.takeIf { it != "À préciser" } ?: "",
+            version = "",
+            year = v.year,
+            mileageKm = v.mileageKm,
+            fuel = v.fuel,
+            gearbox = v.gearbox,
+            powerHp = v.powerHp,
+            askingPrice = v.askingPrice,
+            originCountry = country,
+            location = v.location,
+            sellerType = v.sellerType,
+            sourcePlatform = platform,
+            sourceDomain = domain,
+            listingUrl = url,
+            imageUrl = imageUrl,
+            sellerPhone = extractedPhone,
+            summary = snippet.take(150).ifBlank { "Annonce trouvée sur $platform ($country)." },
+            isCommercialOrUtility = isCommercialText("$combined $domain")
+        )
+    }
+
+    suspend fun enrichMissingImages(
+        listings: List<LiveWebListing>,
+        maxLookups: Int = 24
+    ): List<LiveWebListing> = enrichListingsMetadata(listings, maxLookups)
+
+    suspend fun enrichListingsMetadata(
+        listings: List<LiveWebListing>,
+        maxLookups: Int = 24
+    ): List<LiveWebListing> = withContext(Dispatchers.IO) {
+        val candidates = listings
+            .filter { (it.imageUrl.isBlank() || it.sellerPhone.isBlank()) && it.listingUrl.startsWith("http") }
+            .take(maxLookups)
+        if (candidates.isEmpty()) return@withContext listings
+
+        data class DetailMeta(val imageUrl: String, val phone: String, val sellerName: String)
+
+        val fetchedById: Map<String, DetailMeta> = kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+            coroutineScope {
+                candidates.map { item ->
+                    async {
+                        val meta = runCatching {
+                            val headHtml = executeHeadSnippetGet(item.listingUrl) ?: return@runCatching DetailMeta("", "", "")
+                            val photo = if (item.imageUrl.isBlank()) extractOpenGraphImage(headHtml, item.listingUrl) else ""
+                            val phone = if (item.sellerPhone.isBlank()) extractSellerPhone(headHtml) else ""
+                            val seller = if (item.sellerName.isBlank()) extractSellerName(headHtml) else ""
+                            DetailMeta(photo, phone, seller)
+                        }.getOrDefault(DetailMeta("", "", ""))
+                        item.id to meta
+                    }
+                }.awaitAll().toMap()
+            }
+        }.orEmpty()
+
+        listings.map { item ->
+            val found = fetchedById[item.id] ?: return@map item
+            item.copy(
+                imageUrl = if (item.imageUrl.isBlank() && found.imageUrl.isNotBlank()) found.imageUrl else item.imageUrl,
+                sellerPhone = if (item.sellerPhone.isBlank() && found.phone.isNotBlank()) found.phone else item.sellerPhone,
+                sellerName = if (item.sellerName.isBlank() && found.sellerName.isNotBlank()) found.sellerName else item.sellerName
+            )
+        }
+    }
+
+    private fun executeHeadSnippetGet(url: String, maxChars: Int = 120_000): String? {
+        val headClient = client.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "fr-BE,fr;q=0.9,nl;q=0.8,de;q=0.7,en;q=0.6")
+            .build()
+        headClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val reader = response.body?.charStream() ?: return null
+            val buffer = CharArray(4096)
+            val sb = StringBuilder()
+            while (sb.length < maxChars) {
+                val read = reader.read(buffer)
+                if (read <= 0) break
+                sb.append(buffer, 0, read)
+            }
+            return sb.toString()
+        }
+    }
+
+    internal fun extractOpenGraphImage(html: String, baseUrl: String): String {
+        val metaRegex = Regex("""<meta\b([^>]*)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val contentRegex = Regex("""content=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+        val priorityKeys = listOf("og:image:secure_url", "og:image", "twitter:image:src", "twitter:image")
+
+        val metaTags = metaRegex.findAll(html).map { it.groupValues[1] }.toList()
+        for (key in priorityKeys) {
+            val matchTag = metaTags.firstOrNull { attrs ->
+                val lower = attrs.lowercase()
+                ("property=\"$key\"" in lower || "property='$key'" in lower ||
+                    "name=\"$key\"" in lower || "name='$key'" in lower)
+            } ?: continue
+            val rawContent = decodeHtml(contentRegex.find(matchTag)?.groupValues?.get(1).orEmpty())
+            val resolved = normalizePhotoUrl(resolveUrl(baseUrl, rawContent))
+            if (isLikelyListingPhotoUrl(resolved)) return resolved
+        }
+
+        val jsonLdRegex = Regex(
+            """<script[^>]*type=['"]application/ld\+json['"][^>]*>(.*?)</script>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        jsonLdRegex.findAll(html).forEach { match ->
+            val found = extractListingsFromJsonLd(match.groupValues[1], baseUrl, "", "", "")
+                .firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl.orEmpty()
+            if (isLikelyListingPhotoUrl(found)) return found
+        }
+
+        return ""
+    }
+
+    private fun extractImgFromHtmlFragment(html: String, baseUrl: String): String {
+        val imgRegex = Regex("""<img\b([^>]*)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val attrPatterns = listOf(
+            Regex("""data-src=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE),
+            Regex("""data-lazy-src=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE),
+            Regex("""src=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE),
+            Regex("""srcset=['"]([^'",\s]+)""", RegexOption.IGNORE_CASE)
+        )
+        imgRegex.findAll(html).forEach { match ->
+            val attrs = match.groupValues[1]
+            attrPatterns.forEach { rx ->
+                val raw = decodeHtml(rx.find(attrs)?.groupValues?.get(1).orEmpty())
+                val resolved = normalizePhotoUrl(resolveUrl(baseUrl, raw))
+                if (isLikelyListingPhotoUrl(resolved)) return resolved
+            }
+        }
+        return ""
+    }
+
+    private fun extractJsonImageField(element: JsonElement?, baseUrl: String): String {
+        if (element == null) return ""
+        return when (element) {
+            is kotlinx.serialization.json.JsonPrimitive -> {
+                val url = normalizePhotoUrl(resolveUrl(baseUrl, element.contentOrNull.orEmpty()))
+                if (isLikelyListingPhotoUrl(url)) url else ""
+            }
+            is JsonArray -> {
+                element.firstNotNullOfOrNull { item ->
+                    extractJsonImageField(item, baseUrl).takeIf(String::isNotBlank)
+                }.orEmpty()
+            }
+            is JsonObject -> {
+                val candidate = listOf("url", "contentUrl", "thumbnailUrl", "src", "large", "medium", "uri")
+                    .firstNotNullOfOrNull { key -> element.str(key).takeIf(String::isNotBlank) }
+                    .orEmpty()
+                val url = normalizePhotoUrl(resolveUrl(baseUrl, candidate))
+                if (isLikelyListingPhotoUrl(url)) url else ""
+            }
+            else -> ""
+        }
+    }
+
+    private fun normalizePhotoUrl(url: String): String {
+        val trimmed = url.trim()
+        return if (trimmed.startsWith("http://")) "https://${trimmed.removePrefix("http://")}" else trimmed
+    }
+
+    internal fun isLikelyListingPhotoUrl(url: String): Boolean {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return false
+        val lower = url.lowercase()
+        val rejectedFragments = listOf(
+            "favicon", "sprite", "placeholder", "default-og", "no-image",
+            "noimage", "blank.gif", "pixel", "1x1", ".svg", "data:image",
+            "/logo", "logo.", "brand-logo", "avatar"
+        )
+        return rejectedFragments.none { it in lower }
+    }
+
+    private fun extractTargetUrl(url: String): String {
+        val uddgIndex = url.indexOf("uddg=")
+        if (uddgIndex >= 0) {
+            val rawParam = url.substring(uddgIndex + 5).substringBefore("&")
+            return runCatching { java.net.URLDecoder.decode(rawParam, "UTF-8") }.getOrDefault(url)
+        }
+        return if (url.startsWith("//")) "https:$url" else url
+    }
+
+    private fun resolveUrl(baseUrl: String, relativeOrAbsolute: String): String {
+        val clean = relativeOrAbsolute.trim()
+        if (clean.isBlank()) return ""
+        if (clean.startsWith("http://") || clean.startsWith("https://")) return clean
+        if (clean.startsWith("//")) return "https:$clean"
+        val origin = Regex("""^(https?://[^/]+)""").find(baseUrl)?.groupValues?.get(1).orEmpty()
+        return if (origin.isNotBlank()) {
+            if (clean.startsWith("/")) "$origin$clean" else "$origin/$clean"
+        } else clean
+    }
+
+    private fun extractDomain(url: String): String {
+        return url.removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .substringBefore("/")
+            .substringBefore("?")
+            .lowercase()
+    }
+
+    private fun inferCountryFromDomain(domain: String, fallback: String): String = when {
+        domain.endsWith(".be") || "2ememain" in domain || "gocar" in domain || "vroom" in domain || "autovlan" in domain -> "BE"
+        domain.endsWith(".fr") || "leboncoin" in domain || "lacentrale" in domain || "autosphere" in domain || "paruvendu" in domain -> "FR"
+        domain.endsWith(".de") || "mobile.de" in domain || "kleinanzeigen" in domain || "truckscout" in domain -> "DE"
+        domain.endsWith(".nl") || "marktplaats" in domain || "autotrack" in domain -> "NL"
+        domain.endsWith(".lu") -> "LU"
+        else -> fallback
+    }
+
+    internal fun extractSellerPhone(raw: String): String {
+        if (raw.isBlank()) return ""
+
+        // 1. Explicit tel: URI or WhatsApp wa.me links
+        val telUriMatch = Regex("""(?:tel:|whatsapp\.com/send\?phone=|wa\.me/)([+0-9][0-9\s.\-()]{6,20})""", RegexOption.IGNORE_CASE)
+            .find(raw)
+        if (telUriMatch != null) {
+            val cleaned = normalizeSellerPhone(telUriMatch.groupValues[1])
+            if (cleaned.isNotBlank()) return cleaned
+        }
+
+        // 2. Structured JSON telephone/phone properties
+        val jsonPhoneMatch = Regex("""["'](?:telephone|phoneNumber|sellerPhone|contactPhone)["']\s*:\s*["']([+0-9][0-9\s.\-()/]{6,20})["']""", RegexOption.IGNORE_CASE)
+            .find(raw)
+        if (jsonPhoneMatch != null) {
+            val cleaned = normalizeSellerPhone(jsonPhoneMatch.groupValues[1])
+            if (cleaned.isNotBlank()) return cleaned
+        }
+
+        // 3. International BE/FR/DE/NL/LU format in text
+        val text = if ('<' in raw && '>' in raw) stripTags(raw) else raw
+        val intlMatch = Regex("""(?<!\d)(\+(?:32|33|49|31|352)[\s.\-/]?(?:\(0\)[\s.\-/]?)?[1-9](?:[\s.\-/]?\d){7,10})(?!\d)""")
+            .find(text)
+        if (intlMatch != null) {
+            val cleaned = normalizeSellerPhone(intlMatch.groupValues[1])
+            if (cleaned.isNotBlank()) return cleaned
+        }
+
+        // 4. National BE (04xx) / FR (06/07) / DE (015/016/017) mobile numbers
+        val nationalMatch = Regex(
+            """(?<!\d)(?:04\d{2}(?:[\s.\-/]?\d{2}){3}|0[67](?:[\s.\-/]?\d{2}){4}|01[567]\d[\s.\-/]?\d{7,9})(?!\s*(?:km|€|eur))""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        if (nationalMatch != null) {
+            val cleaned = normalizeSellerPhone(nationalMatch.value)
+            if (cleaned.isNotBlank()) return cleaned
+        }
+
+        return ""
+    }
+
+    private fun extractSellerName(html: String): String {
+        val m = Regex("""["']seller["']\s*:\s*\{[^}]{0,300}["']name["']\s*:\s*["']([^"']{2,60})["']""", RegexOption.IGNORE_CASE)
+            .find(html)
+        return decodeHtml(m?.groupValues?.get(1).orEmpty()).take(60)
+    }
+
+    internal fun normalizeSellerPhone(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        val hasPlus = trimmed.startsWith("+")
+        val digits = trimmed.filter(Char::isDigit)
+        if (digits.length !in 9..14) return ""
+        // Reject obvious non-phone numbers like repeated identical digits
+        if (digits.toSet().size <= 2) return ""
+        return if (hasPlus) "+$digits" else digits
+    }
+
+    private fun prettyPlatformName(domain: String, url: String = ""): String = when {
+        "autoscout24.be" in domain -> "AutoScout24.be"
+        "autoscout24.fr" in domain -> "AutoScout24.fr"
+        "autoscout24.de" in domain -> "AutoScout24.de"
+        "autoscout24.nl" in domain -> "AutoScout24.nl"
+        "2ememain" in domain || "2dehands" in domain -> "2ememain.be"
+        "gocar" in domain -> "Gocar.be"
+        "vroom" in domain -> "Vroom.be"
+        "autovlan" in domain -> "Autovlan.be"
+        "leboncoin" in domain -> "Leboncoin"
+        "lacentrale" in domain -> "La Centrale"
+        "autosphere" in domain -> "Autosphere"
+        "paruvendu" in domain -> "ParuVendu"
+        "mobile.de" in domain -> "mobile.de"
+        "kleinanzeigen" in domain -> "Kleinanzeigen"
+        "marktplaats" in domain -> "Marktplaats.nl"
+        "truckscout" in domain -> "TruckScout24"
+        "facebook" in domain && "/groups" in url.lowercase() -> "Groupe Facebook Auto"
+        "facebook" in domain -> "Facebook Marketplace"
+        domain.isNotBlank() -> domain.removePrefix("www.")
+        else -> "Web Auto"
+    }
+
+    internal fun isEditorialOrNewsResult(
+        url: String,
+        title: String,
+        snippet: String = ""
+    ): Boolean {
+        val lowerUrl = url.lowercase()
+        val lowerTitle = title.lowercase()
+        val lowerSnippet = snippet.lowercase()
+
+        val newsDomains = listOf(
+            "moniteurautomobile", "caradisiac", "largus.fr", "autoplus.fr", "turbo.fr",
+            "automoto.fr", "autobild.de", "auto-motor-und-sport", "topgear",
+            "rtl.be", "rtl.fr", "rtbf.be", "sudinfo.be", "dhnet.be", "lalibre.be",
+            "lesoir.be", "lefigaro.fr", "lemonde.fr", "bfmtv.com", "20minutes.fr",
+            "hln.be", "nieuwsblad.be", "standaard.be", "msn.com", "yahoo.",
+            "wikipedia.org", "youtube.com", "youtu.be", "tiktok.com", "instagram.com"
+        )
+        if (newsDomains.any { it in lowerUrl }) return true
+
+        val editorialUrlPaths = listOf(
+            "/actu", "/actus", "/actualite", "/actualites", "/news", "/nieuws",
+            "/essai", "/essais", "/test/", "/tests/", "/conseil", "/conseils",
+            "/guide", "/informer", "/informieren", "/ratgeber", "/mag/", "/magazine",
+            "/magazin", "/blog", "/video", "/dossier", "/comparatif", "/salon",
+            "/fiches-techniques", "/fiche-technique", "/cote-auto", "/encyclopedie",
+            "/themen", "/wissen", "/faq", "/wiki", "/avis/", "/reviews/"
+        )
+        if (editorialUrlPaths.any { it in lowerUrl }) return true
+
+        val editorialTitlePhrases = listOf(
+            "actualité", "actualités", "actu auto", "essai :", "notre essai",
+            "prise en main", "comparatif", "top 10", "top 5", "les meilleures",
+            "faut-il acheter", "rappel constructeur", "salon de l'auto", "nouveauté :",
+            "ce qui change", "voici pourquoi", "comment choisir", "quelles voitures",
+            "baromètre", "marché de l'occasion", "guide d'achat", "bilan fiabilité",
+            "fiche technique", "news :", "breaking", "journal auto"
+        )
+        if (editorialTitlePhrases.any { it in lowerTitle || it in lowerSnippet }) return true
+
+        return false
+    }
+
+    internal fun listingRelevanceScore(item: LiveWebListing): Int {
+        var score = 0
+        if (item.askingPrice >= 400.0) score += 100
+        if (item.imageUrl.startsWith("http")) score += 40
+        if (item.mileageKm > 0) score += 20
+        if (item.sellerPhone.isNotBlank()) score += 15
+        if (item.isFreshDrop) score += 10
+        if ("facebook" in item.sourceDomain.lowercase() && item.askingPrice <= 0.0) score -= 5
+        return score
+    }
+
+    private fun isCommercialText(text: String): Boolean {
+        val lower = text.lowercase()
+        return listOf(
+            "utilitaire", "fourgon", "camion", "transit", "sprinter",
+            "crafter", "trafic", "berlingo", "partner", "truckscout", "bedrijfswagen"
+        ).any { it in lower }
+    }
+
+    private fun stripTags(raw: String): String =
+        decodeHtml(raw.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim())
+
+    private fun decodeHtml(input: String): String = input
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&euro;", "€")
+        .replace("&nbsp;", " ")
+        .trim()
+}

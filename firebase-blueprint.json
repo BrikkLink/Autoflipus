@@ -1,0 +1,270 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated dealer/buyer profile and terminal preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "defaultMarket": { "type": "string", "enum": ["BE", "FR", "DE"] },
+        "targetMarginPercent": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "defaultMarket", "targetMarginPercent", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Tracked vehicle deal from sourcing/analysis through CRM sale.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "brand": { "type": "string" },
+        "model": { "type": "string" },
+        "version": { "type": "string" },
+        "year": { "type": "integer" },
+        "mileageKm": { "type": "integer" },
+        "engine": { "type": "string" },
+        "fuel": { "type": "string" },
+        "powerHp": { "type": "integer" },
+        "gearbox": { "type": "string" },
+        "euroStandard": { "type": "string" },
+        "originCountry": { "type": "string", "enum": ["BE", "FR", "DE", "OTHER"] },
+        "location": { "type": "string" },
+        "sellerType": { "type": "string", "enum": ["PRIVATE", "DEALER", "UNKNOWN"] },
+        "askingPrice": { "type": "number" },
+        "negotiatedPrice": { "type": "number" },
+        "offeredPrice": { "type": "number" },
+        "finalPurchasePrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "resalePrudent": { "type": "number" },
+        "resaleRealistic": { "type": "number" },
+        "resaleAmbitious": { "type": "number" },
+        "travelCost": { "type": "number" },
+        "transportCost": { "type": "number" },
+        "registrationCost": { "type": "number" },
+        "inspectionCost": { "type": "number" },
+        "carPassCost": { "type": "number" },
+        "repairCost": { "type": "number" },
+        "cleaningCost": { "type": "number" },
+        "adminCost": { "type": "number" },
+        "sellingFees": { "type": "number" },
+        "otherCost": { "type": "number" },
+        "crmStatus": {
+          "type": "string",
+          "enum": ["TO_CONTACT", "VISIT_PLANNED", "NEGOTIATING", "PURCHASED", "IN_PREP", "FOR_SALE", "SOLD", "ABANDONED"]
+        },
+        "riskScore": { "type": "integer" },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MODERATE", "HIGH"] },
+        "vin": { "type": "string" },
+        "firstRegistration": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "listingUrl": { "type": "string" },
+        "equipment": { "type": "array" },
+        "missingFields": { "type": "array" },
+        "reminderText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "brand", "model", "year", "mileageKm", "fuel", "originCountry", "sellerType", "askingPrice", "negotiatedPrice", "crmStatus", "riskScore", "riskLevel", "createdAt", "updatedAt"]
+    },
+    "Listing": {
+      "title": "Listing",
+      "description": "Raw imported or pasted vehicle listing record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "sourceFormat": { "type": "string", "enum": ["TEXT", "CSV", "JSON", "MANUAL"] },
+        "rawContent": { "type": "string" },
+        "extractionMode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "sourcePlatform", "sourceFormat", "rawContent", "createdAt", "updatedAt"]
+    },
+    "MarketComparable": {
+      "title": "MarketComparable",
+      "description": "Imported or user-entered comparable vehicle listing for market pricing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "market": { "type": "string", "enum": ["BE", "FR", "DE"] },
+        "title": { "type": "string" },
+        "year": { "type": "integer" },
+        "mileageKm": { "type": "integer" },
+        "price": { "type": "number" },
+        "sourceName": { "type": "string" },
+        "sourceUrl": { "type": "string" },
+        "region": { "type": "string" },
+        "conditionNote": { "type": "string" },
+        "importedDate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "market", "title", "year", "mileageKm", "price", "sourceName", "importedDate", "createdAt", "updatedAt"]
+    },
+    "RiskAssessment": {
+      "title": "RiskAssessment",
+      "description": "Anti-scam vigilance assessment based on verifiable signals.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "vigilanceScore": { "type": "integer" },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MODERATE", "HIGH"] },
+        "recommendation": { "type": "string", "enum": ["PROCEED", "VERIFY", "HOLD"] },
+        "detectedFlags": { "type": "array" },
+        "triggeredMotifs": { "type": "array" },
+        "pendingVerifications": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "vigilanceScore", "riskLevel", "recommendation", "detectedFlags", "triggeredMotifs", "pendingVerifications", "createdAt", "updatedAt"]
+    },
+    "VehicleCheck": {
+      "title": "VehicleCheck",
+      "description": "Physical and documentary verification checklist for a vehicle.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "checkKey": { "type": "string" },
+        "label": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "detailNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "checkKey", "label", "completed", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Individual purchase, import, preparation, or sale expense.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "category": { "type": "string" },
+        "label": { "type": "string" },
+        "amount": { "type": "number" },
+        "country": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "category", "label", "amount", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Recorded purchase or sale financial transaction.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "txType": { "type": "string", "enum": ["DEPOSIT", "PURCHASE", "SALE", "REFUND"] },
+        "amount": { "type": "number" },
+        "counterparty": { "type": "string" },
+        "reference": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "txType", "amount", "createdAt", "updatedAt"]
+    },
+    "DocumentItem": {
+      "title": "DocumentItem",
+      "description": "Photo or document reference attached via Photo Picker or SAF.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "docType": { "type": "string", "enum": ["PHOTO", "DOCUMENT"] },
+        "title": { "type": "string" },
+        "uriString": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "docType", "title", "uriString", "createdAt", "updatedAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "CRM personal note, seller communication log, or negotiation message.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "noteType": { "type": "string", "enum": ["NOTE", "EXCHANGE", "NEGOTIATION_FR", "NEGOTIATION_NL"] },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vehicleId", "noteType", "content", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Operational alert, risk warning, or CRM reminder.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "readFlag": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "severity", "title", "message", "readFlag", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user profile and settings."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Tracked vehicles, profitability parameters, and CRM status."
+    },
+    "/users/{userId}/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/Listing" },
+      "description": "Imported or pasted raw vehicle listings."
+    },
+    "/users/{userId}/marketComparables/{comparableId}": {
+      "schema": { "$ref": "#/entities/MarketComparable" },
+      "description": "Comparable vehicles per market (BE/FR/DE)."
+    },
+    "/users/{userId}/riskAssessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/RiskAssessment" },
+      "description": "Anti-scam vigilance assessments."
+    },
+    "/users/{userId}/vehicleChecks/{checkId}": {
+      "schema": { "$ref": "#/entities/VehicleCheck" },
+      "description": "Verification checklist items."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Vehicle purchase, import, repair, and sale expenses."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Purchase and sale financial transactions."
+    },
+    "/users/{userId}/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/DocumentItem" },
+      "description": "Photos and documents attached to a vehicle."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "CRM notes, exchanges, and FR/NL negotiation messages."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Alerts and operational log notifications."
+    }
+  }
+}
