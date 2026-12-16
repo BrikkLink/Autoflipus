@@ -1,0 +1,736 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BusinessCenter
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.engine.ProfitabilityEngine
+import com.example.domain.model.LiveWebListing
+import com.example.domain.model.LiveWebSearchResult
+import com.example.domain.model.NotificationItem
+import com.example.domain.model.Vehicle
+import com.example.ui.components.CrmStatusBadge
+import com.example.ui.components.EmptyTerminalState
+import com.example.ui.components.LiveWebListingCard
+import com.example.ui.components.RiskBadge
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TerminalCardContainer
+import com.example.ui.components.VehicleThumbnail
+import com.example.ui.theme.AlertRed
+import com.example.ui.theme.BullishGreen
+import com.example.ui.theme.BullishGreenContainer
+import com.example.ui.theme.MarketCyan
+import com.example.ui.theme.MarketCyanContainer
+import com.example.ui.theme.SignalOrange
+import com.example.ui.theme.SignalOrangeContainer
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalCard
+import com.example.ui.theme.TerminalElevated
+import com.example.ui.theme.TerminalMonoNumberStyle
+import com.example.ui.theme.TerminalObsidian
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.AiTaskState
+import com.example.ui.viewmodel.DashboardKpis
+
+@Composable
+fun TerminalDashboardScreen(
+    kpis: DashboardKpis,
+    notifications: List<NotificationItem>,
+    liveListingsState: AiTaskState<LiveWebSearchResult>,
+    isSaving: Boolean,
+    onAutoAnalyzeAllSites: () -> Unit,
+    onRefreshLiveListings: () -> Unit,
+    onFollowLiveListing: (LiveWebListing) -> Unit,
+    onGoToAnalyzer: () -> Unit,
+    onGoToSearch: () -> Unit,
+    onGoToMarket: () -> Unit,
+    onGoToCrm: () -> Unit,
+    onOpenVehicleInCrm: (String) -> Unit,
+    onOpenVehicleInRadar: (String) -> Unit,
+    onOpenVehicleInMarket: (String) -> Unit,
+    targetMarginPercent: Double = 15.0,
+    isDiscreetClientMode: Boolean = false,
+    isLiveWatchEnabled: Boolean = false,
+    lastLiveSyncLabel: String = "En attente",
+    newDealsCount: Int = 0,
+    onToggleLiveWatch: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Visual Hero Banner — Explains immediately what AutoFlip Pro does + 1-Tap CTA
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, SignalOrange.copy(alpha = 0.45f)),
+                colors = CardDefaults.cardColors(containerColor = TerminalCard),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_autoflip_hero_1797219624197),
+                        contentDescription = "AutoFlip Pro achat-revente automobile BE FR DE",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        TerminalObsidian.copy(alpha = 0.94f),
+                                        TerminalObsidian.copy(alpha = 0.84f),
+                                        TerminalObsidian.copy(alpha = 0.58f)
+                                    )
+                                )
+                            )
+                    )
+
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(
+                                text = "BE • FR • DE • NL",
+                                textColor = SignalOrange,
+                                containerColor = SignalOrangeContainer
+                            )
+                            StatusPill(
+                                text = "Voitures & Utilitaires",
+                                textColor = MarketCyan,
+                                containerColor = MarketCyanContainer
+                            )
+                        }
+
+                        Text(
+                            text = "Trouvez les meilleures affaires auto en 1 clic",
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "L'app scanne tous les sites d'annonces en direct, vérifie les risques d'arnaque et calcule votre bénéfice net avant d'acheter.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary.copy(alpha = 0.86f)
+                        )
+
+                        Spacer(Modifier.height(2.dp))
+
+                        Button(
+                            onClick = onAutoAnalyzeAllSites,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SignalOrange,
+                                contentColor = TerminalObsidian
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("dashboard_auto_analyze_button")
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Analyser tous les sites automatiquement",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Simple "What we do" 3-Step Visual Guide (clickable shortcuts)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Ce que fait l'application pour vous",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HowItWorksTile(
+                        icon = Icons.Filled.Search,
+                        accent = SignalOrange,
+                        title = "1. Scan Web",
+                        subtitle = "Tous les sites BE/FR/DE d'un coup",
+                        onClick = onGoToAnalyzer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HowItWorksTile(
+                        icon = Icons.Filled.Calculate,
+                        accent = MarketCyan,
+                        title = "2. Marge & Risque",
+                        subtitle = "Coûts, revente & anti-arnaque",
+                        onClick = onGoToMarket,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HowItWorksTile(
+                        icon = Icons.Filled.BusinessCenter,
+                        accent = BullishGreen,
+                        title = "3. Vos Gains",
+                        subtitle = "Suivi négo, achats & profits",
+                        onClick = onGoToCrm,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 3. Minute-by-minute Live Watch & Pop-Up Alerts Card
+        item {
+            TerminalCardContainer(
+                borderColor = if (isLiveWatchEnabled) BullishGreen.copy(alpha = 0.65f) else TerminalBorder
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (isLiveWatchEnabled) BullishGreen else SignalOrange,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Veille Live (1 min) + Pop-up",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                if (newDealsCount > 0) {
+                                    StatusPill(
+                                        text = "+$newDealsCount nouv.",
+                                        textColor = BullishGreen,
+                                        containerColor = BullishGreenContainer
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isLiveWatchEnabled) {
+                                    "Actif : scan auto toutes les 60 s • $lastLiveSyncLabel"
+                                } else {
+                                    "Activez pour recevoir une alerte pop-up dès qu'une offre sort • $lastLiveSyncLabel"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = isLiveWatchEnabled,
+                        onCheckedChange = onToggleLiveWatch,
+                        modifier = Modifier.testTag("dashboard_live_watch_switch")
+                    )
+                }
+            }
+        }
+
+        // 4. Live Internet Deals right on the first page
+        item {
+            val totalLiveCount = (liveListingsState as? AiTaskState.Success)?.data?.listings?.size ?: 0
+            SectionHeader(
+                title = if (totalLiveCount > 0) "Offres en direct ($totalLiveCount)" else "Offres trouvées en direct",
+                subtitle = "AutoScout24, 2ememain, Leboncoin, La Centrale, Gocar, mobile.de, FB...",
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onRefreshLiveListings) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Actualiser", tint = SignalOrange)
+                        }
+                        OutlinedButton(
+                            onClick = onGoToSearch,
+                            border = BorderStroke(1.dp, SignalOrange.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("Tout voir", style = MaterialTheme.typography.labelMedium, color = SignalOrange)
+                        }
+                    }
+                }
+            )
+        }
+
+        when (liveListingsState) {
+            is AiTaskState.Idle -> Unit
+            is AiTaskState.Loading -> {
+                item {
+                    TerminalCardContainer(borderColor = SignalOrange.copy(alpha = 0.35f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                color = SignalOrange,
+                                modifier = Modifier.size(26.dp),
+                                strokeWidth = 2.5.dp
+                            )
+                            Column {
+                                Text(
+                                    text = "Analyse automatique des sites en cours...",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Récupération des voitures et utilitaires en cours sur Internet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            is AiTaskState.Error -> {
+                item {
+                    EmptyTerminalState(
+                        icon = Icons.Filled.Public,
+                        title = "Scan automatique temporairement indisponible",
+                        subtitle = liveListingsState.message,
+                        actionLabel = "Relancer le scan",
+                        onAction = onRefreshLiveListings
+                    )
+                }
+            }
+            is AiTaskState.Success -> {
+                val topLive = liveListingsState.data.listings.take(12)
+                if (topLive.isEmpty()) {
+                    item {
+                        EmptyTerminalState(
+                            icon = Icons.Filled.Public,
+                            title = "Aucune offre détectée pour l'instant",
+                            subtitle = "Touchez le bouton ci-dessous pour scanner tous les sites d'annonces.",
+                            actionLabel = "Analyser tous les sites",
+                            onAction = onAutoAnalyzeAllSites
+                        )
+                    }
+                } else {
+                    items(topLive, key = { "dash_live_${it.id}" }) { listing ->
+                        LiveWebListingCard(
+                            listing = listing,
+                            isSaving = isSaving,
+                            onFollow = onFollowLiveListing,
+                            targetMarginPercent = targetMarginPercent,
+                            isDiscreetClientMode = isDiscreetClientMode
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Compact Activity & Profit Summary (masked in Discreet Client Mode)
+        item {
+            SectionHeader(
+                title = if (isDiscreetClientMode) "Catalogue Véhicules" else "Mon activité Achat-Revente",
+                subtitle = when {
+                    isDiscreetClientMode -> "Vue Client active : vos marges et prix d'achat sont masqués"
+                    kpis.analyzedCount == 0 -> "Touchez « Suivre & Calculer » sur une offre pour suivre votre marge"
+                    else -> "Suivi en temps réel de votre stock et bénéfices nets"
+                }
+            )
+        }
+
+        item {
+            TerminalCardContainer(borderColor = TerminalBorder) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isDiscreetClientMode) "DOSSIERS EN COURS" else "BÉNÉFICE NET CUMULÉ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = if (isDiscreetClientMode) "•••• € (Vue Client)" else "${ProfitabilityEngine.formatEuroInt(kpis.cumulativeNetProfit)} €",
+                            style = MaterialTheme.typography.headlineSmall.merge(TerminalMonoNumberStyle),
+                            color = when {
+                                isDiscreetClientMode -> MarketCyan
+                                kpis.cumulativeNetProfit >= 0 -> BullishGreen
+                                else -> AlertRed
+                            }
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        MiniStat("Suivis", kpis.analyzedCount.toString(), MarketCyan)
+                        MiniStat("Négo", kpis.negotiatingCount.toString(), SignalOrange)
+                        MiniStat("Vendus", kpis.soldCount.toString(), BullishGreen)
+                    }
+                }
+                if (kpis.analyzedCount > 0 && !isDiscreetClientMode) {
+                    PipelinePerformanceBar(kpis = kpis)
+                }
+            }
+        }
+
+        if (kpis.bestOpportunities.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = if (isDiscreetClientMode) "Sélection disponible" else "Mes meilleures opportunités",
+                    subtitle = if (isDiscreetClientMode) {
+                        "Fiches véhicules prêtes à présenter"
+                    } else {
+                        "Dossiers suivis classés par marge nette estimée"
+                    }
+                )
+            }
+            items(kpis.bestOpportunities, key = { "opp_${it.first.id}" }) { (vehicle, report) ->
+                TerminalCardContainer(
+                    modifier = Modifier.clickable { onOpenVehicleInMarket(vehicle.id) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        if (vehicle.imageUrl.startsWith("http")) {
+                            VehicleThumbnail(
+                                imageUrl = vehicle.imageUrl,
+                                contentDescription = vehicle.displayTitle,
+                                size = 56.dp
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = vehicle.displayTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${vehicle.year} • ${ProfitabilityEngine.formatEuroInt(vehicle.mileageKm.toDouble())} km • ${vehicle.originCountry}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        if (isDiscreetClientMode) {
+                            StatusPill(
+                                text = "${ProfitabilityEngine.formatEuroInt(report.realistic.resalePrice)} €",
+                                textColor = MarketCyan,
+                                containerColor = MarketCyanContainer
+                            )
+                        } else {
+                            StatusPill(
+                                text = "+${ProfitabilityEngine.formatEuroInt(report.realistic.netMargin)} €",
+                                textColor = BullishGreen,
+                                containerColor = BullishGreenContainer
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isDiscreetClientMode) {
+                            Text(
+                                text = "${vehicle.fuel} • ${vehicle.gearbox}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary
+                            )
+                        } else {
+                            Text(
+                                text = "Achat ${ProfitabilityEngine.formatEuroInt(report.purchasePrice)} € • ROI ${String.format("%.1f %%", report.realistic.roiPercent)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SignalOrange
+                            )
+                        }
+                        RiskBadge(score = vehicle.riskScore, riskLevel = vehicle.riskLevelEnum)
+                    }
+                }
+            }
+        }
+
+        if (kpis.recentVehicles.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "Mes véhicules suivis (${kpis.recentVehicles.size})",
+                    subtitle = "Accès rapide au Radar anti-arnaque et au CRM"
+                )
+            }
+            items(kpis.recentVehicles, key = { "rec_${it.id}" }) { vehicle ->
+                TerminalCardContainer {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (vehicle.imageUrl.startsWith("http")) {
+                            VehicleThumbnail(
+                                imageUrl = vehicle.imageUrl,
+                                contentDescription = vehicle.displayTitle,
+                                size = 52.dp
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = vehicle.displayTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${ProfitabilityEngine.formatEuroInt(vehicle.askingPrice)} € • ${vehicle.fuel} • ${vehicle.sourcePlatform}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        CrmStatusBadge(status = vehicle.statusEnum)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RiskBadge(score = vehicle.riskScore, riskLevel = vehicle.riskLevelEnum)
+                        Spacer(Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = { onOpenVehicleInRadar(vehicle.id) },
+                            border = BorderStroke(1.dp, TerminalBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("Radar", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenVehicleInCrm(vehicle.id) },
+                            border = BorderStroke(1.dp, SignalOrange.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("CRM", style = MaterialTheme.typography.labelMedium, color = SignalOrange)
+                        }
+                    }
+                }
+            }
+        }
+
+        val unreadNotifs = notifications.filter { !it.readFlag }.take(3)
+        if (unreadNotifs.isNotEmpty()) {
+            item {
+                SectionHeader(title = "Alertes récentes")
+            }
+            items(unreadNotifs, key = { "notif_${it.id}" }) { notif ->
+                TerminalCardContainer(borderColor = SignalOrange.copy(alpha = 0.35f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            tint = SignalOrange,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(notif.title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text(notif.message, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HowItWorksTile(
+    icon: ImageVector,
+    accent: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        color = TerminalCard,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                color = accent.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniStat(
+    label: String,
+    value: String,
+    accent: Color
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.merge(TerminalMonoNumberStyle),
+            color = accent
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun PipelinePerformanceBar(kpis: DashboardKpis) {
+    val total = kpis.analyzedCount.coerceAtLeast(1).toFloat()
+    val oppRatio = (kpis.opportunitiesCount / total).coerceIn(0f, 1f)
+    val negoRatio = (kpis.negotiatingCount / total).coerceIn(0f, 1f)
+    val soldRatio = (kpis.soldCount / total).coerceIn(0f, 1f)
+    val riskRatio = (kpis.riskyCount / total).coerceIn(0f, 1f)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+        ) {
+            drawRoundRect(
+                color = TerminalElevated,
+                cornerRadius = CornerRadius(8f, 8f),
+                size = size
+            )
+            var currentX = 0f
+            val segments = listOf(
+                soldRatio to BullishGreen,
+                oppRatio to MarketCyan,
+                negoRatio to SignalOrange,
+                riskRatio to AlertRed
+            )
+            segments.forEach { (ratio, color) ->
+                val segWidth = (size.width * ratio).coerceAtMost(size.width - currentX)
+                if (segWidth > 2f) {
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(currentX, 0f),
+                        size = Size(segWidth, size.height)
+                    )
+                    currentX += segWidth
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("● Vendus ${kpis.soldCount}", style = MaterialTheme.typography.labelSmall, color = BullishGreen)
+            Text("● Opportunités ${kpis.opportunitiesCount}", style = MaterialTheme.typography.labelSmall, color = MarketCyan)
+            Text("● Négo ${kpis.negotiatingCount}", style = MaterialTheme.typography.labelSmall, color = SignalOrange)
+            Text("● Risque ${kpis.riskyCount}", style = MaterialTheme.typography.labelSmall, color = AlertRed)
+        }
+    }
+}

@@ -1,0 +1,760 @@
+package com.example.ui
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.BusinessCenter
+import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.R
+import com.example.data.ai.AutoFlipAiService
+import com.example.data.repository.AutoFlipDataSource
+import com.example.data.repository.AutoFlipRepository
+import com.example.data.repository.LocalAutoFlipDataSource
+import com.example.domain.engine.ProfitabilityEngine
+import com.example.notifications.OfferNotificationManager
+import com.example.ui.auth.onGoogleSignInClicked
+import com.example.ui.auth.signOutUser
+import com.example.worker.LiveOffersScheduler
+import com.example.worker.LiveWatchPrefs
+import com.example.ui.screens.AntiScamRadarScreen
+import com.example.ui.screens.CrmPipelineScreen
+import com.example.ui.screens.ListingAnalyzerScreen
+import com.example.ui.screens.MarketAndLezScreen
+import com.example.ui.screens.MarketplaceSearchScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TerminalDashboardScreen
+import com.example.ui.theme.AlertRed
+import com.example.ui.theme.MarketCyan
+import com.example.ui.theme.SignalOrange
+import com.example.ui.theme.SignalOrangeContainer
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.theme.TerminalObsidian
+import com.example.ui.theme.TerminalSurface
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.AutoFlipViewModel
+import com.example.ui.viewmodel.StreamState
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.serialization.Serializable
+
+sealed interface AutoFlipRoute {
+    @Serializable data object Dashboard : AutoFlipRoute
+    @Serializable data object Search : AutoFlipRoute
+    @Serializable data object Analyzer : AutoFlipRoute
+    @Serializable data object Radar : AutoFlipRoute
+    @Serializable data object Market : AutoFlipRoute
+    @Serializable data object Crm : AutoFlipRoute
+    @Serializable data object Settings : AutoFlipRoute
+}
+
+private data class NavDestinationItem(
+    val route: AutoFlipRoute,
+    val label: String,
+    val icon: ImageVector,
+    val testTag: String
+)
+
+private val primaryDestinations = listOf(
+    NavDestinationItem(AutoFlipRoute.Dashboard, "Accueil", Icons.Filled.Dashboard, "nav_dashboard"),
+    NavDestinationItem(AutoFlipRoute.Search, "Recherche", Icons.Filled.Search, "nav_search"),
+    NavDestinationItem(AutoFlipRoute.Analyzer, "Analyse", Icons.Filled.Analytics, "nav_analyzer"),
+    NavDestinationItem(AutoFlipRoute.Market, "Marché", Icons.Filled.CompareArrows, "nav_market"),
+    NavDestinationItem(AutoFlipRoute.Crm, "CRM", Icons.Filled.BusinessCenter, "nav_crm")
+)
+
+private val allRailDestinations = listOf(
+    NavDestinationItem(AutoFlipRoute.Dashboard, "Accueil", Icons.Filled.Dashboard, "rail_dashboard"),
+    NavDestinationItem(AutoFlipRoute.Search, "Recherche", Icons.Filled.Search, "rail_search"),
+    NavDestinationItem(AutoFlipRoute.Analyzer, "Analyse", Icons.Filled.Analytics, "rail_analyzer"),
+    NavDestinationItem(AutoFlipRoute.Radar, "Radar", Icons.Filled.Shield, "rail_radar"),
+    NavDestinationItem(AutoFlipRoute.Market, "Marché", Icons.Filled.CompareArrows, "rail_market"),
+    NavDestinationItem(AutoFlipRoute.Crm, "CRM", Icons.Filled.BusinessCenter, "rail_crm"),
+    NavDestinationItem(AutoFlipRoute.Settings, "Paramètres", Icons.Filled.Settings, "rail_settings")
+)
+
+@Composable
+fun AutoFlipApp() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    val activeUserId = user?.uid ?: "local_open_user"
+    val isCloudSynced = user != null
+
+    key(activeUserId) {
+        TerminalShell(
+            currentUserId = activeUserId,
+            userEmail = user?.email,
+            isCloudSynced = isCloudSynced,
+            onGoogleSignedIn = {
+                currentUser = Firebase.auth.currentUser
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TerminalShell(
+    currentUserId: String,
+    userEmail: String?,
+    isCloudSynced: Boolean,
+    onGoogleSignedIn: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var isConnectingGoogle by remember { mutableStateOf(false) }
+    var googleConnectError by remember { mutableStateOf<String?>(null) }
+
+    val viewModel: AutoFlipViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
+                val dataSource: AutoFlipDataSource = if (isCloudSynced) {
+                    val dbId = app.getString(R.string.firestore_database_id)
+                    AutoFlipRepository(FirebaseFirestore.getInstance(dbId))
+                } else {
+                    LocalAutoFlipDataSource(app)
+                }
+                AutoFlipViewModel(
+                    repository = dataSource,
+                    aiService = AutoFlipAiService(),
+                    currentUserId = currentUserId,
+                    onNewListingsPopup = { freshListings ->
+                        val top = freshListings.firstOrNull() ?: return@AutoFlipViewModel
+                        val priceLabel = if (top.askingPrice > 0) {
+                            "${ProfitabilityEngine.formatEuroInt(top.askingPrice)} €"
+                        } else {
+                            "Prix à voir"
+                        }
+                        val title = if (freshListings.size == 1) {
+                            "Nouvelle offre ${top.sourcePlatform}"
+                        } else {
+                            "${freshListings.size} nouvelles offres trouvées"
+                        }
+                        val phoneSuffix = if (top.sellerPhone.isNotBlank()) " • Tél: ${top.sellerPhone}" else ""
+                        OfferNotificationManager.showNewOfferPopup(
+                            context = app,
+                            title = title,
+                            message = "${top.title} ($priceLabel) • ${top.originCountry}$phoneSuffix",
+                            listingUrl = top.listingUrl
+                        )
+                    },
+                    onSyncWatchPrefs = { q, country, budget, commercial, enabled, seenUrls ->
+                        LiveWatchPrefs.saveConfig(
+                            context = app,
+                            query = q,
+                            country = country,
+                            maxBudget = budget,
+                            includeCommercial = commercial,
+                            enabled = enabled,
+                            seenUrls = seenUrls
+                        )
+                        LiveOffersScheduler.scheduleBackgroundWatch(app, enabled)
+                    }
+                )
+            }
+        }
+    )
+
+    val userProfileState by viewModel.userProfileState.collectAsStateWithLifecycle()
+    val vehiclesState by viewModel.vehiclesState.collectAsStateWithLifecycle()
+    val comparablesState by viewModel.comparablesState.collectAsStateWithLifecycle()
+    val riskAssessmentsState by viewModel.riskAssessmentsState.collectAsStateWithLifecycle()
+    val vehicleChecksState by viewModel.vehicleChecksState.collectAsStateWithLifecycle()
+    val expensesState by viewModel.expensesState.collectAsStateWithLifecycle()
+    val transactionsState by viewModel.transactionsState.collectAsStateWithLifecycle()
+    val documentsState by viewModel.documentsState.collectAsStateWithLifecycle()
+    val notesState by viewModel.notesState.collectAsStateWithLifecycle()
+    val notificationsState by viewModel.notificationsState.collectAsStateWithLifecycle()
+
+    val selectedVehicleId by viewModel.selectedVehicleId.collectAsStateWithLifecycle()
+    val aiExtractionState by viewModel.aiExtractionState.collectAsStateWithLifecycle()
+    val negotiationDraftState by viewModel.negotiationDraftState.collectAsStateWithLifecycle()
+    val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val liveSearchQuery by viewModel.liveSearchQuery.collectAsStateWithLifecycle()
+    val liveCountryFilter by viewModel.liveCountryFilter.collectAsStateWithLifecycle()
+    val liveMaxBudget by viewModel.liveMaxBudget.collectAsStateWithLifecycle()
+    val liveIncludeCommercial by viewModel.liveIncludeCommercial.collectAsStateWithLifecycle()
+    val liveListingsState by viewModel.liveListingsState.collectAsStateWithLifecycle()
+    val isDiscreetClientMode by viewModel.isDiscreetClientMode.collectAsStateWithLifecycle()
+    val isLiveWatchEnabled by viewModel.isLiveWatchEnabled.collectAsStateWithLifecycle()
+    val lastLiveSyncLabel by viewModel.lastLiveSyncLabel.collectAsStateWithLifecycle()
+    val newDealsCount by viewModel.newDealsCount.collectAsStateWithLifecycle()
+
+    val userProfile = (userProfileState as? StreamState.Success)?.data
+    val targetMarginPercent = userProfile?.targetMarginPercent ?: 15.0
+    val vehicles = (vehiclesState as? StreamState.Success)?.data.orEmpty()
+    val comparables = (comparablesState as? StreamState.Success)?.data.orEmpty()
+    val riskAssessments = (riskAssessmentsState as? StreamState.Success)?.data.orEmpty()
+    val vehicleChecks = (vehicleChecksState as? StreamState.Success)?.data.orEmpty()
+    val expenses = (expensesState as? StreamState.Success)?.data.orEmpty()
+    val transactions = (transactionsState as? StreamState.Success)?.data.orEmpty()
+    val documents = (documentsState as? StreamState.Success)?.data.orEmpty()
+    val notes = (notesState as? StreamState.Success)?.data.orEmpty()
+    val notifications = (notificationsState as? StreamState.Success)?.data.orEmpty()
+
+    val kpis = remember(vehicles, expenses, userProfile) {
+        viewModel.computeDashboardKpis(
+            vehicles = vehicles,
+            expenses = expenses,
+            targetMarginPercent = userProfile?.targetMarginPercent ?: 15.0
+        )
+    }
+
+    val navController = rememberNavController()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestinationRoute = navBackStackEntry?.destination?.route.orEmpty()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var pendingPopupAction by remember { mutableStateOf<String?>(null) }
+
+    fun fireTestPopupNotification() {
+        val sent = OfferNotificationManager.showNewOfferPopup(
+            context = context,
+            title = "Alerte Test AutoFlip Pro BE/DE",
+            message = "Pop-up prêt ! Dès qu'une nouvelle voiture ou utilitaire sort, vous recevez cette alerte en direct.",
+            listingUrl = ""
+        )
+        if (!sent) {
+            viewModel.setFeedback("Autorisez les notifications Android pour recevoir les pop-ups.")
+        } else {
+            viewModel.setFeedback("Notification pop-up de test envoyée !")
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingPopupAction
+        pendingPopupAction = null
+        if (granted) {
+            when (pending) {
+                "WATCH" -> viewModel.setLiveWatchEnabled(true)
+                "TEST_POPUP" -> fireTestPopupNotification()
+            }
+        } else {
+            if (pending == "WATCH") {
+                viewModel.setLiveWatchEnabled(true)
+            }
+            viewModel.setFeedback("Permission notifications refusée — alertes affichées dans l'app uniquement.")
+        }
+    }
+
+    fun requestWatchToggle(enabled: Boolean) {
+        if (!enabled) {
+            viewModel.setLiveWatchEnabled(false)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !OfferNotificationManager.hasNotificationPermission(context)
+        ) {
+            pendingPopupAction = "WATCH"
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.setLiveWatchEnabled(true)
+        }
+    }
+
+    fun requestTestPopup() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !OfferNotificationManager.hasNotificationPermission(context)
+        ) {
+            pendingPopupAction = "TEST_POPUP"
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            fireTestPopupNotification()
+        }
+    }
+
+    LaunchedEffect(feedbackMessage) {
+        val msg = feedbackMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearFeedback()
+        }
+    }
+
+    val unreadCount = notifications.count { !it.readFlag }
+    val riskyCount = kpis.riskyCount
+
+    fun navigateSingleTop(route: AutoFlipRoute) {
+        navController.navigate(route) {
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            containerColor = TerminalObsidian,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = "AUTOFLIP PRO BE/DE",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = TerminalSurface,
+                        titleContentColor = TextPrimary
+                    ),
+                    actions = {
+                        OutlinedButton(
+                            onClick = viewModel::toggleDiscreetClientMode,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDiscreetClientMode) MarketCyan else TerminalBorder
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .testTag("topbar_discreet_mode_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isDiscreetClientMode) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (isDiscreetClientMode) "Désactiver Vue Client" else "Activer Vue Client discrète",
+                                modifier = Modifier.size(16.dp),
+                                tint = if (isDiscreetClientMode) MarketCyan else TextSecondary
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isDiscreetClientMode) "Vue Client" else "Pro",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isDiscreetClientMode) MarketCyan else TextPrimary
+                            )
+                        }
+
+                        if (!useRail) {
+                            IconButton(
+                                onClick = { navigateSingleTop(AutoFlipRoute.Radar) },
+                                modifier = Modifier.testTag("topbar_radar_button")
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (riskyCount > 0 && !isDiscreetClientMode) {
+                                            Badge(containerColor = AlertRed) {
+                                                Text(riskyCount.toString())
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Shield,
+                                        contentDescription = "Radar anti-arnaque",
+                                        tint = if (currentDestinationRoute.contains("Radar")) SignalOrange else TextPrimary
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { navigateSingleTop(AutoFlipRoute.Settings) },
+                                modifier = Modifier.testTag("topbar_settings_button")
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadCount > 0) {
+                                            Badge(containerColor = SignalOrange) {
+                                                Text(unreadCount.toString())
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Settings,
+                                        contentDescription = "Paramètres",
+                                        tint = if (currentDestinationRoute.contains("Settings")) SignalOrange else TextPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(
+                        containerColor = TerminalSurface,
+                        contentColor = TextPrimary
+                    ) {
+                        primaryDestinations.forEach { item ->
+                            val selected = currentDestinationRoute.contains(item.route::class.simpleName ?: "")
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateSingleTop(item.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.label,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = item.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = SignalOrange,
+                                    selectedTextColor = SignalOrange,
+                                    indicatorColor = SignalOrangeContainer,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag(item.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = TerminalSurface,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                    ) {
+                        allRailDestinations.forEach { item ->
+                            val selected = currentDestinationRoute.contains(item.route::class.simpleName ?: "")
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateSingleTop(item.route) },
+                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                label = { Text(item.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = SignalOrange,
+                                    selectedTextColor = SignalOrange,
+                                    indicatorColor = SignalOrangeContainer,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag(item.testTag)
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = AutoFlipRoute.Dashboard
+                    ) {
+                        composable<AutoFlipRoute.Dashboard> {
+                            TerminalDashboardScreen(
+                                kpis = kpis,
+                                notifications = notifications,
+                                liveListingsState = liveListingsState,
+                                isSaving = isSaving,
+                                onAutoAnalyzeAllSites = {
+                                    viewModel.fetchLiveWebListings(
+                                        query = viewModel.liveSearchQuery.value.ifBlank { "voitures occasion et utilitaires bonnes affaires" },
+                                        countryFilter = viewModel.liveCountryFilter.value,
+                                        maxBudget = viewModel.liveMaxBudget.value,
+                                        includeCommercial = viewModel.liveIncludeCommercial.value
+                                    )
+                                    navigateSingleTop(AutoFlipRoute.Analyzer)
+                                },
+                                onRefreshLiveListings = { viewModel.fetchLiveWebListings() },
+                                onFollowLiveListing = { listing ->
+                                    viewModel.followLiveListing(listing) {
+                                        navigateSingleTop(AutoFlipRoute.Market)
+                                    }
+                                },
+                                onGoToAnalyzer = { navigateSingleTop(AutoFlipRoute.Analyzer) },
+                                onGoToSearch = { navigateSingleTop(AutoFlipRoute.Search) },
+                                onGoToMarket = { navigateSingleTop(AutoFlipRoute.Market) },
+                                onGoToCrm = { navigateSingleTop(AutoFlipRoute.Crm) },
+                                onOpenVehicleInCrm = { id ->
+                                    viewModel.selectVehicle(id)
+                                    navigateSingleTop(AutoFlipRoute.Crm)
+                                },
+                                onOpenVehicleInRadar = { id ->
+                                    viewModel.selectVehicle(id)
+                                    navigateSingleTop(AutoFlipRoute.Radar)
+                                },
+                                onOpenVehicleInMarket = { id ->
+                                    viewModel.selectVehicle(id)
+                                    navigateSingleTop(AutoFlipRoute.Market)
+                                },
+                                targetMarginPercent = targetMarginPercent,
+                                isDiscreetClientMode = isDiscreetClientMode,
+                                isLiveWatchEnabled = isLiveWatchEnabled,
+                                lastLiveSyncLabel = lastLiveSyncLabel,
+                                newDealsCount = newDealsCount,
+                                onToggleLiveWatch = ::requestWatchToggle
+                            )
+                        }
+
+                        composable<AutoFlipRoute.Search> {
+                            MarketplaceSearchScreen(
+                                query = liveSearchQuery,
+                                countryFilter = liveCountryFilter,
+                                maxBudget = liveMaxBudget,
+                                includeCommercial = liveIncludeCommercial,
+                                liveListingsState = liveListingsState,
+                                isSaving = isSaving,
+                                onQueryChange = viewModel::updateLiveQuery,
+                                onCountryChange = viewModel::updateLiveCountryFilter,
+                                onMaxBudgetChange = viewModel::updateLiveMaxBudget,
+                                onIncludeCommercialChange = viewModel::updateLiveIncludeCommercial,
+                                onRunSearch = viewModel::fetchLiveWebListings,
+                                onFollowListing = { listing ->
+                                    viewModel.followLiveListing(listing) {
+                                        navigateSingleTop(AutoFlipRoute.Market)
+                                    }
+                                },
+                                onGoToAnalyzer = { navigateSingleTop(AutoFlipRoute.Analyzer) },
+                                targetMarginPercent = targetMarginPercent,
+                                isDiscreetClientMode = isDiscreetClientMode,
+                                isLiveWatchEnabled = isLiveWatchEnabled,
+                                lastLiveSyncLabel = lastLiveSyncLabel,
+                                onToggleLiveWatch = ::requestWatchToggle
+                            )
+                        }
+
+                        composable<AutoFlipRoute.Analyzer> {
+                            ListingAnalyzerScreen(
+                                liveSearchQuery = liveSearchQuery,
+                                liveCountryFilter = liveCountryFilter,
+                                liveMaxBudget = liveMaxBudget,
+                                liveIncludeCommercial = liveIncludeCommercial,
+                                liveListingsState = liveListingsState,
+                                aiExtractionState = aiExtractionState,
+                                isSaving = isSaving,
+                                onQueryChange = viewModel::updateLiveQuery,
+                                onCountryChange = viewModel::updateLiveCountryFilter,
+                                onMaxBudgetChange = viewModel::updateLiveMaxBudget,
+                                onIncludeCommercialChange = viewModel::updateLiveIncludeCommercial,
+                                onAutoScanAllSites = viewModel::fetchLiveWebListings,
+                                onFollowLiveListing = { listing ->
+                                    viewModel.followLiveListing(listing) {
+                                        navigateSingleTop(AutoFlipRoute.Market)
+                                    }
+                                },
+                                onAnalyzeWithAi = viewModel::analyzeListingWithGemini,
+                                onAnalyzeLocally = viewModel::analyzeListingLocally,
+                                onImportBatch = viewModel::importBatchVehiclesFromCsvOrJson,
+                                onSaveVehicle = { vehicle, raw, format, mode, hints, docs ->
+                                    viewModel.saveVehicleFromAnalyzer(
+                                        vehicle = vehicle,
+                                        rawListingText = raw,
+                                        sourceFormat = format,
+                                        extractionMode = mode,
+                                        scamHintLabels = hints,
+                                        attachedDocs = docs,
+                                        onSaved = {
+                                            navigateSingleTop(AutoFlipRoute.Market)
+                                        }
+                                    )
+                                },
+                                targetMarginPercent = targetMarginPercent,
+                                isDiscreetClientMode = isDiscreetClientMode
+                            )
+                        }
+
+                        composable<AutoFlipRoute.Radar> {
+                            AntiScamRadarScreen(
+                                vehicles = vehicles,
+                                selectedVehicleId = selectedVehicleId,
+                                riskAssessments = riskAssessments,
+                                vehicleChecks = vehicleChecks,
+                                onSelectVehicle = viewModel::selectVehicle,
+                                onToggleFlag = viewModel::toggleScamFlag,
+                                onToggleCheck = viewModel::toggleVerificationCheck,
+                                onGoToAnalyzer = { navigateSingleTop(AutoFlipRoute.Analyzer) },
+                                isDiscreetClientMode = isDiscreetClientMode
+                            )
+                        }
+
+                        composable<AutoFlipRoute.Market> {
+                            MarketAndLezScreen(
+                                vehicles = vehicles,
+                                selectedVehicleId = selectedVehicleId,
+                                comparables = comparables,
+                                expenses = expenses,
+                                defaultMarket = userProfile?.defaultMarket ?: "BE",
+                                isSaving = isSaving,
+                                onSelectVehicle = viewModel::selectVehicle,
+                                onAddComparable = viewModel::addComparable,
+                                onImportComparables = viewModel::importComparablesFromFile,
+                                onDeleteComparable = viewModel::deleteComparable,
+                                onApplyMarketEstimate = viewModel::applyMarketEstimateToVehicle,
+                                onSaveProfitability = viewModel::updateVehicleProfitability,
+                                onGoToAnalyzer = { navigateSingleTop(AutoFlipRoute.Analyzer) },
+                                targetMarginPercent = targetMarginPercent,
+                                isDiscreetClientMode = isDiscreetClientMode
+                            )
+                        }
+
+                        composable<AutoFlipRoute.Crm> {
+                            CrmPipelineScreen(
+                                vehicles = vehicles,
+                                selectedVehicleId = selectedVehicleId,
+                                expenses = expenses,
+                                transactions = transactions,
+                                documents = documents,
+                                notes = notes,
+                                negotiationDraftState = negotiationDraftState,
+                                onSelectVehicle = viewModel::selectVehicle,
+                                onUpdateCrmStatus = viewModel::updateCrmStatus,
+                                onUpdateCrmFinancials = viewModel::updateCrmFinancialsAndSpecs,
+                                onAddExpense = viewModel::addExpense,
+                                onAddTransaction = viewModel::addTransaction,
+                                onAddDocument = viewModel::addDocument,
+                                onAddNote = viewModel::addNote,
+                                onGenerateNegotiation = viewModel::generateNegotiationMessages,
+                                onDeleteVehicle = viewModel::deleteVehicle,
+                                onGoToAnalyzer = { navigateSingleTop(AutoFlipRoute.Analyzer) },
+                                isDiscreetClientMode = isDiscreetClientMode
+                            )
+                        }
+
+                        composable<AutoFlipRoute.Settings> {
+                            SettingsScreen(
+                                userProfile = userProfile,
+                                userEmail = userEmail,
+                                isCloudSynced = isCloudSynced,
+                                isConnectingGoogle = isConnectingGoogle,
+                                googleConnectError = googleConnectError,
+                                notifications = notifications,
+                                onSaveSettings = viewModel::updateSettings,
+                                onMarkNotificationRead = viewModel::markNotificationRead,
+                                onBuildBackupJson = {
+                                    viewModel.buildBackupJson(
+                                        profile = userProfile,
+                                        vehicles = vehicles,
+                                        comparables = comparables,
+                                        expenses = expenses,
+                                        transactions = transactions,
+                                        notes = notes
+                                    )
+                                },
+                                onConnectGoogle = {
+                                    googleConnectError = null
+                                    isConnectingGoogle = true
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        onAuthSuccess = {
+                                            isConnectingGoogle = false
+                                            onGoogleSignedIn()
+                                        },
+                                        onAuthError = { msg ->
+                                            isConnectingGoogle = false
+                                            googleConnectError = msg
+                                        },
+                                        scope = scope,
+                                        onAuthCancelled = {
+                                            isConnectingGoogle = false
+                                        }
+                                    )
+                                },
+                                onSignOut = {
+                                    signOutUser(credentialManager, scope)
+                                },
+                                isLiveWatchEnabled = isLiveWatchEnabled,
+                                lastLiveSyncLabel = lastLiveSyncLabel,
+                                onToggleLiveWatch = ::requestWatchToggle,
+                                onTestPopupNotification = ::requestTestPopup
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

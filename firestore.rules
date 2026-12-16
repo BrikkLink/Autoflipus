@@ -1,0 +1,398 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasValidTimestampsOnCreate(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function hasValidTimestampsOnUpdate(data) {
+      return data.createdAt == existing().createdAt &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // 1. Users
+    function isValidUser(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             data.defaultMarket in ['BE', 'FR', 'DE'] &&
+             data.targetMarginPercent is number && data.targetMarginPercent >= 0 && data.targetMarginPercent <= 100;
+    }
+
+    // 2. Vehicles
+    function isValidVehicle(data, userId) {
+      return data.userId == userId &&
+             data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 80 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 80 &&
+             (!('version' in data) || (data.version is string && data.version.size() <= 120)) &&
+             data.year is int && data.year >= 1950 && data.year <= 2035 &&
+             data.mileageKm is int && data.mileageKm >= 0 && data.mileageKm <= 2000000 &&
+             (!('engine' in data) || (data.engine is string && data.engine.size() <= 80)) &&
+             data.fuel is string && data.fuel.size() <= 40 &&
+             (!('powerHp' in data) || (data.powerHp is int && data.powerHp >= 0 && data.powerHp <= 2500)) &&
+             (!('gearbox' in data) || (data.gearbox is string && data.gearbox.size() <= 40)) &&
+             (!('euroStandard' in data) || (data.euroStandard is string && data.euroStandard.size() <= 30)) &&
+             data.originCountry in ['BE', 'FR', 'DE', 'OTHER'] &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+             data.sellerType in ['PRIVATE', 'DEALER', 'UNKNOWN'] &&
+             data.askingPrice is number && data.askingPrice >= 0 &&
+             data.negotiatedPrice is number && data.negotiatedPrice >= 0 &&
+             (!('offeredPrice' in data) || (data.offeredPrice is number && data.offeredPrice >= 0)) &&
+             (!('finalPurchasePrice' in data) || (data.finalPurchasePrice is number && data.finalPurchasePrice >= 0)) &&
+             (!('salePrice' in data) || (data.salePrice is number && data.salePrice >= 0)) &&
+             (!('resalePrudent' in data) || (data.resalePrudent is number && data.resalePrudent >= 0)) &&
+             (!('resaleRealistic' in data) || (data.resaleRealistic is number && data.resaleRealistic >= 0)) &&
+             (!('resaleAmbitious' in data) || (data.resaleAmbitious is number && data.resaleAmbitious >= 0)) &&
+             (!('travelCost' in data) || (data.travelCost is number && data.travelCost >= 0)) &&
+             (!('transportCost' in data) || (data.transportCost is number && data.transportCost >= 0)) &&
+             (!('registrationCost' in data) || (data.registrationCost is number && data.registrationCost >= 0)) &&
+             (!('inspectionCost' in data) || (data.inspectionCost is number && data.inspectionCost >= 0)) &&
+             (!('carPassCost' in data) || (data.carPassCost is number && data.carPassCost >= 0)) &&
+             (!('repairCost' in data) || (data.repairCost is number && data.repairCost >= 0)) &&
+             (!('cleaningCost' in data) || (data.cleaningCost is number && data.cleaningCost >= 0)) &&
+             (!('adminCost' in data) || (data.adminCost is number && data.adminCost >= 0)) &&
+             (!('sellingFees' in data) || (data.sellingFees is number && data.sellingFees >= 0)) &&
+             (!('otherCost' in data) || (data.otherCost is number && data.otherCost >= 0)) &&
+             data.crmStatus in ['TO_CONTACT', 'VISIT_PLANNED', 'NEGOTIATING', 'PURCHASED', 'IN_PREP', 'FOR_SALE', 'SOLD', 'ABANDONED'] &&
+             data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100 &&
+             data.riskLevel in ['LOW', 'MODERATE', 'HIGH'] &&
+             (!('vin' in data) || (data.vin is string && data.vin.size() <= 40)) &&
+             (!('firstRegistration' in data) || (data.firstRegistration is string && data.firstRegistration.size() <= 40)) &&
+             (!('sourcePlatform' in data) || (data.sourcePlatform is string && data.sourcePlatform.size() <= 80)) &&
+             (!('listingUrl' in data) || (data.listingUrl is string && data.listingUrl.size() <= 500)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 700)) &&
+             (!('sellerPhone' in data) || (data.sellerPhone is string && data.sellerPhone.size() <= 40)) &&
+             (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 120)) &&
+             (!('equipment' in data) || isValidBoundedStringList(data.equipment, 40)) &&
+             (!('missingFields' in data) || isValidBoundedStringList(data.missingFields, 25)) &&
+             (!('reminderText' in data) || (data.reminderText is string && data.reminderText.size() <= 300));
+    }
+
+    // 3. Listings
+    function isValidListing(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() <= 128 &&
+             data.sourcePlatform is string && data.sourcePlatform.size() <= 80 &&
+             data.sourceFormat in ['TEXT', 'CSV', 'JSON', 'MANUAL'] &&
+             data.rawContent is string && data.rawContent.size() >= 1 && data.rawContent.size() <= 20000 &&
+             (!('extractionMode' in data) || (data.extractionMode is string && data.extractionMode.size() <= 40));
+    }
+
+    // 4. MarketComparables
+    function isValidMarketComparable(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() <= 128 &&
+             data.market in ['BE', 'FR', 'DE'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.year is int && data.year >= 1950 && data.year <= 2035 &&
+             data.mileageKm is int && data.mileageKm >= 0 && data.mileageKm <= 2000000 &&
+             data.price is number && data.price >= 0 && data.price <= 10000000 &&
+             data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 100 &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 500)) &&
+             (!('region' in data) || (data.region is string && data.region.size() <= 100)) &&
+             (!('conditionNote' in data) || (data.conditionNote is string && data.conditionNote.size() <= 240)) &&
+             data.importedDate is string && data.importedDate.size() >= 4 && data.importedDate.size() <= 40;
+    }
+
+    // 5. RiskAssessments
+    function isValidRiskAssessment(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.vigilanceScore is int && data.vigilanceScore >= 0 && data.vigilanceScore <= 100 &&
+             data.riskLevel in ['LOW', 'MODERATE', 'HIGH'] &&
+             data.recommendation in ['PROCEED', 'VERIFY', 'HOLD'] &&
+             isValidBoundedStringList(data.detectedFlags, 30) &&
+             isValidBoundedStringList(data.triggeredMotifs, 30) &&
+             isValidBoundedStringList(data.pendingVerifications, 30);
+    }
+
+    // 6. VehicleChecks
+    function isValidVehicleCheck(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.checkKey is string && data.checkKey.size() >= 1 && data.checkKey.size() <= 60 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 160 &&
+             data.completed is bool &&
+             (!('detailNote' in data) || (data.detailNote is string && data.detailNote.size() <= 300));
+    }
+
+    // 7. Expenses
+    function isValidExpense(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 160 &&
+             data.amount is number && data.amount >= 0 && data.amount <= 1000000 &&
+             (!('country' in data) || (data.country is string && data.country.size() <= 20));
+    }
+
+    // 8. Transactions
+    function isValidTransaction(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.txType in ['DEPOSIT', 'PURCHASE', 'SALE', 'REFUND'] &&
+             data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+             (!('counterparty' in data) || (data.counterparty is string && data.counterparty.size() <= 120)) &&
+             (!('reference' in data) || (data.reference is string && data.reference.size() <= 120));
+    }
+
+    // 9. Documents
+    function isValidDocumentItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.docType in ['PHOTO', 'DOCUMENT'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.uriString is string && data.uriString.size() >= 1 && data.uriString.size() <= 1000 &&
+             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 100));
+    }
+
+    // 10. Notes
+    function isValidNote(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.noteType in ['NOTE', 'EXCHANGE', 'NEGOTIATION_FR', 'NEGOTIATION_NL'] &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 4000;
+    }
+
+    // 11. Notifications
+    function isValidNotificationItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             (!('vehicleId' in data) || (data.vehicleId is string && data.vehicleId.size() <= 128)) &&
+             data.severity in ['INFO', 'WARNING', 'CRITICAL'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
+             data.readFlag is bool;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'defaultMarket', 'targetMarginPercent', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'defaultMarket', 'targetMarginPercent', 'createdAt', 'updatedAt']) &&
+                       hasValidTimestampsOnCreate(incoming()) &&
+                       isValidUser(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       hasValidTimestampsOnUpdate(incoming()) &&
+                       isValidUser(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'defaultMarket', 'targetMarginPercent', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /vehicles/{vehicleId} {
+        allow get: if isOwner(userId) && isValidId(vehicleId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(vehicleId) &&
+                         incoming().keys().hasAll(['userId', 'brand', 'model', 'year', 'mileageKm', 'fuel', 'originCountry', 'sellerType', 'askingPrice', 'negotiatedPrice', 'crmStatus', 'riskScore', 'riskLevel', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'brand', 'model', 'version', 'year', 'mileageKm', 'engine', 'fuel',
+                           'powerHp', 'gearbox', 'euroStandard', 'originCountry', 'location', 'sellerType',
+                           'askingPrice', 'negotiatedPrice', 'offeredPrice', 'finalPurchasePrice', 'salePrice',
+                           'resalePrudent', 'resaleRealistic', 'resaleAmbitious',
+                           'travelCost', 'transportCost', 'registrationCost', 'inspectionCost', 'carPassCost',
+                           'repairCost', 'cleaningCost', 'adminCost', 'sellingFees', 'otherCost',
+                           'crmStatus', 'riskScore', 'riskLevel', 'vin', 'firstRegistration',
+                           'sourcePlatform', 'listingUrl', 'imageUrl', 'sellerPhone', 'sellerName',
+                           'equipment', 'missingFields', 'reminderText',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidVehicle(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(vehicleId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidVehicle(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'brand', 'model', 'version', 'year', 'mileageKm', 'engine', 'fuel',
+                           'powerHp', 'gearbox', 'euroStandard', 'originCountry', 'location', 'sellerType',
+                           'askingPrice', 'negotiatedPrice', 'offeredPrice', 'finalPurchasePrice', 'salePrice',
+                           'resalePrudent', 'resaleRealistic', 'resaleAmbitious',
+                           'travelCost', 'transportCost', 'registrationCost', 'inspectionCost', 'carPassCost',
+                           'repairCost', 'cleaningCost', 'adminCost', 'sellingFees', 'otherCost',
+                           'crmStatus', 'riskScore', 'riskLevel', 'vin', 'firstRegistration',
+                           'sourcePlatform', 'listingUrl', 'imageUrl', 'sellerPhone', 'sellerName',
+                           'equipment', 'missingFields', 'reminderText',
+                           'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(vehicleId);
+      }
+
+      match /listings/{listingId} {
+        allow get: if isOwner(userId) && isValidId(listingId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(listingId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'sourcePlatform', 'sourceFormat', 'rawContent', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'sourcePlatform', 'sourceFormat', 'rawContent', 'extractionMode', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidListing(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(listingId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidListing(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'sourcePlatform', 'sourceFormat', 'rawContent', 'extractionMode', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(listingId);
+      }
+
+      match /marketComparables/{comparableId} {
+        allow get: if isOwner(userId) && isValidId(comparableId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(comparableId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'market', 'title', 'year', 'mileageKm', 'price', 'sourceName', 'importedDate', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'market', 'title', 'year', 'mileageKm', 'price', 'sourceName', 'sourceUrl', 'region', 'conditionNote', 'importedDate', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidMarketComparable(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(comparableId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidMarketComparable(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'market', 'title', 'year', 'mileageKm', 'price', 'sourceName', 'sourceUrl', 'region', 'conditionNote', 'importedDate', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(comparableId);
+      }
+
+      match /riskAssessments/{assessmentId} {
+        allow get: if isOwner(userId) && isValidId(assessmentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(assessmentId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'vigilanceScore', 'riskLevel', 'recommendation', 'detectedFlags', 'triggeredMotifs', 'pendingVerifications', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'vigilanceScore', 'riskLevel', 'recommendation', 'detectedFlags', 'triggeredMotifs', 'pendingVerifications', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidRiskAssessment(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(assessmentId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidRiskAssessment(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['vigilanceScore', 'riskLevel', 'recommendation', 'detectedFlags', 'triggeredMotifs', 'pendingVerifications', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(assessmentId);
+      }
+
+      match /vehicleChecks/{checkId} {
+        allow get: if isOwner(userId) && isValidId(checkId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(checkId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'checkKey', 'label', 'completed', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'checkKey', 'label', 'completed', 'detailNote', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidVehicleCheck(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(checkId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidVehicleCheck(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'detailNote', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(checkId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(userId) && isValidId(expenseId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(expenseId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'category', 'label', 'amount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'category', 'label', 'amount', 'country', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidExpense(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(expenseId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidExpense(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['category', 'label', 'amount', 'country', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(expenseId);
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(transactionId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'txType', 'amount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'txType', 'amount', 'counterparty', 'reference', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidTransaction(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(transactionId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidTransaction(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['txType', 'amount', 'counterparty', 'reference', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /documents/{documentId} {
+        allow get: if isOwner(userId) && isValidId(documentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(documentId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'docType', 'title', 'uriString', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'docType', 'title', 'uriString', 'mimeType', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidDocumentItem(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(documentId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidDocumentItem(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mimeType', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(documentId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isOwner(userId) && isValidId(noteId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(noteId) &&
+                         incoming().keys().hasAll(['userId', 'vehicleId', 'noteType', 'content', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'noteType', 'content', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidNote(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(noteId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidNote(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['noteType', 'content', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(noteId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) && isValidId(notificationId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(notificationId) &&
+                         incoming().keys().hasAll(['userId', 'severity', 'title', 'message', 'readFlag', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'vehicleId', 'severity', 'title', 'message', 'readFlag', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidNotificationItem(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(notificationId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         isValidNotificationItem(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['readFlag', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(notificationId);
+      }
+    }
+  }
+}
