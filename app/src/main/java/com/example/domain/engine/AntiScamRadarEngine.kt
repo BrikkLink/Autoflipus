@@ -88,6 +88,30 @@ enum class ScamFlag(
         label = "Historique du véhicule incohérent",
         penalty = 18,
         motif = "Kilométrage, entretiens, date de mise en circulation ou équipements contradictoires."
+    ),
+    ABROAD_DOUBTFUL_PAYMENT(
+        key = "abroad_doubtful_payment",
+        label = "Véhicule à l'étranger avec paiement douteux",
+        penalty = 25,
+        motif = "Le véhicule est présenté à l'étranger avec transport ou paiement à distance avant inspection."
+    ),
+    SUSPICIOUS_MILEAGE(
+        key = "suspicious_mileage",
+        label = "Kilométrage suspect ou non garanti",
+        penalty = 16,
+        motif = "L'annonce signale un kilométrage non garanti, un compteur douteux ou incohérent."
+    ),
+    CONTRADICTORY_INFO(
+        key = "contradictory_info",
+        label = "Informations contradictoires dans l'annonce",
+        penalty = 14,
+        motif = "Plusieurs informations de l'annonce se contredisent (année, carburant, boîte, prix)."
+    ),
+    PHOTOS_DESCRIPTION_MISMATCH(
+        key = "photos_description_mismatch",
+        label = "Incohérence possible entre photos et description",
+        penalty = 8,
+        motif = "La cohérence entre les photos et la description doit être contrôlée manuellement."
     )
 }
 
@@ -103,6 +127,32 @@ data class VigilanceEvaluation(
     val detectedFlags: List<String>,
     val triggeredMotifs: List<String>,
     val pendingVerifications: List<String>
+)
+
+enum class FindingStatus(val label: String) {
+    VERIFIED("Vérifié"),
+    UNVERIFIED("Non vérifié"),
+    ANOMALY_DETECTED("Anomalie détectée")
+}
+
+data class RiskFinding(
+    val key: String,
+    val risk: String,
+    val evidence: String,
+    val severity: RiskLevel,
+    val verificationToDo: String,
+    val status: FindingStatus
+)
+
+data class AntiScamReport(
+    val vigilanceScore: Int,
+    val riskLevel: RiskLevel,
+    val recommendation: RiskRecommendation,
+    val findings: List<RiskFinding>,
+    val activeFlagKeys: List<String>,
+    val pendingVerifications: List<String>,
+    val elementsAvailable: List<String>,
+    val disclaimer: String
 )
 
 object AntiScamRadarEngine {
@@ -150,10 +200,206 @@ object AntiScamRadarEngine {
         if (listOf("transporteur", "livraison", "mandataire inconnu", "shipping").any { it in lower }) {
             flags += ScamFlag.DOUBTFUL_DELIVERY_CARRIER.key
         }
-        if (listOf("urgent aujourd'hui", "premier arrivé", "urgent départ").any { it in lower }) {
+        if (listOf("urgent aujourd'hui", "premier arrivé", "urgent départ", "dernier prix", "aujourd'hui seulement", "sous 24h").any { it in lower }) {
             flags += ScamFlag.EXCESSIVE_PRESSURE.key
         }
+        if (listOf("crypto", "bitcoin", "usdt", "espèces uniquement", "especes uniquement", "mandat cash", "paysafecard", "cash app", "paiement hors circuit").any { it in lower }) {
+            flags += ScamFlag.OFF_PLATFORM_PAYMENT.key
+        }
+        if (listOf("pas de visite", "impossible de visiter", "aucune visite", "keine besichtigung", "geen bezichtiging").any { it in lower }) {
+            flags += ScamFlag.REFUSES_PHYSICAL_VISIT.key
+        }
+        if (listOf("pas d'essai", "sans essai", "keine probefahrt", "geen proefrit", "no test drive").any { it in lower }) {
+            flags += ScamFlag.REFUSES_TEST_DRIVE.key
+        }
+        if (listOf("compteur trafiqué", "compteur douteux", "km non garanti", "kilométrage non garanti", "mileage not guaranteed", "tacho manipul").any { it in lower }) {
+            flags += ScamFlag.SUSPICIOUS_MILEAGE.key
+        }
+        if (listOf("transporteur", "livraison", "shipping", "versand", "expédition", "expedition").any { it in lower } &&
+            listOf("étranger", "etranger", "ausland", "allemagne", "deutschland", "espagne", "italie", "pologne", "roumanie").any { it in lower } &&
+            listOf("acompte", "anzahlung", "virement", "paiement", "payment", "western union", "crypto").any { it in lower }
+        ) {
+            flags += ScamFlag.ABROAD_DOUBTFUL_PAYMENT.key
+        }
+        if (vehicle.vin.isNotBlank() && !isValidVinFormat(vehicle.vin)) {
+            flags += ScamFlag.VIN_MISSING_OR_INVALID.key
+        }
         return flags
+    }
+
+    /**
+     * Builds a readable risk table: detected risk, evidence, severity, verification to do, status.
+     * Status is never "verified" unless the user actually completed the field check.
+     */
+    fun analyze(
+        vehicle: Vehicle,
+        rawListingText: String = "",
+        marketMedianPrice: Double? = null,
+        checks: List<VehicleCheck> = emptyList(),
+        activeFlagsOverride: Set<String>? = null
+    ): AntiScamReport {
+        val activeFlags = activeFlagsOverride ?: autoDetectFlags(vehicle, marketMedianPrice, rawListingText)
+        val checksForEval = if (checks.isEmpty()) {
+            standardChecklist.map { VehicleCheck(vehicleId = vehicle.id, checkKey = it.key, label = it.label, completed = false) }
+        } else checks
+        val eval = evaluate(activeFlags, checksForEval)
+        val lower = rawListingText.lowercase()
+
+        val findings = mutableListOf<RiskFinding>()
+        val elementsAvailable = mutableListOf<String>()
+
+        // 1. Detected anomalies, each with the factual element that triggered it.
+        ScamFlag.entries.filter { it.key in activeFlags }.forEach { flag ->
+            findings += RiskFinding(
+                key = flag.key,
+                risk = flag.label,
+                evidence = evidenceFor(flag, vehicle, rawListingText, marketMedianPrice, lower),
+                severity = severityFor(flag),
+                verificationToDo = verificationFor(flag, vehicle),
+                status = FindingStatus.ANOMALY_DETECTED
+            )
+        }
+
+        // 2. Facts really available in the data (never called verified by the app itself).
+        if (isValidVinFormat(vehicle.vin)) {
+            elementsAvailable += "VIN fourni au format valide (${vehicle.vin.uppercase()})"
+            findings += RiskFinding(
+                key = "vin_format",
+                risk = "Format du VIN",
+                evidence = "VIN ${vehicle.vin.uppercase()} : format 17 caractères conforme",
+                severity = RiskLevel.LOW,
+                verificationToDo = "Comparer le VIN au véhicule et aux documents",
+                status = FindingStatus.UNVERIFIED
+            )
+        } else {
+            elementsAvailable += "Aucun VIN valide disponible"
+        }
+        if (marketMedianPrice != null && marketMedianPrice > 0.0) {
+            elementsAvailable += "Prix comparé à une médiane de $marketMedianPrice €"
+        } else {
+            elementsAvailable += "Aucune médiane de comparaison disponible"
+        }
+        if (rawListingText.contains("car-pass", ignoreCase = true) || rawListingText.contains("carpass", ignoreCase = true)) {
+            elementsAvailable += "Mention Car-Pass présente dans l'annonce (non contrôlée)"
+            findings += RiskFinding(
+                key = "car_pass_claim",
+                risk = "Car-Pass mentionné dans l'annonce",
+                evidence = "Le texte de l'annonce mentionne le Car-Pass",
+                severity = RiskLevel.LOW,
+                verificationToDo = "Demander le Car-Pass original et vérifier la cohérence du kilométrage",
+                status = FindingStatus.UNVERIFIED
+            )
+        }
+        if (vehicle.sellerName.isNotBlank() || vehicle.sellerPhone.isNotBlank()) {
+            elementsAvailable += "Contact vendeur fourni (identité non vérifiée)"
+            findings += RiskFinding(
+                key = "seller_identity",
+                risk = "Identité du vendeur",
+                evidence = listOf(vehicle.sellerName, vehicle.sellerPhone).filter { it.isNotBlank() }.joinToString(" • "),
+                severity = RiskLevel.MODERATE,
+                verificationToDo = "Comparer le nom du vendeur avec la carte grise et une pièce d'identité",
+                status = FindingStatus.UNVERIFIED
+            )
+        }
+        findings += RiskFinding(
+            key = "photos_coherence",
+            risk = "Cohérence photos / description",
+            evidence = if (vehicle.imageUrl.startsWith("http")) "Une photo est disponible mais n'est pas analysée automatiquement" else "Aucune photo vérifiable",
+            severity = RiskLevel.LOW,
+            verificationToDo = "Comparer les photos à la description et demander des photos datées (plaque, compteur, VIN)",
+            status = FindingStatus.UNVERIFIED
+        )
+
+        // 3. Field checklist: verified only when the user actually checked it.
+        checksForEval.forEach { check ->
+            val done = check.completed
+            findings += RiskFinding(
+                key = "check_${check.checkKey}",
+                risk = check.label,
+                evidence = if (done) "Contrôlé sur place (coché par l'utilisateur)" else "Aucun élément disponible pour le confirmer automatiquement",
+                severity = if (done) RiskLevel.LOW else RiskLevel.MODERATE,
+                verificationToDo = if (done) "—" else "À effectuer : ${check.label.lowercase()}",
+                status = if (done) FindingStatus.VERIFIED else FindingStatus.UNVERIFIED
+            )
+        }
+
+        return AntiScamReport(
+            vigilanceScore = eval.vigilanceScore,
+            riskLevel = eval.riskLevel,
+            recommendation = eval.recommendation,
+            findings = findings,
+            activeFlagKeys = eval.detectedFlags,
+            pendingVerifications = eval.pendingVerifications,
+            elementsAvailable = elementsAvailable,
+            disclaimer = "Analyse automatique basée uniquement sur les éléments disponibles. Elle ne certifie ni le véhicule ni le vendeur : toute transaction reste sous votre responsabilité."
+        )
+    }
+
+    private fun severityFor(flag: ScamFlag): RiskLevel = when {
+        flag.penalty >= 25 -> RiskLevel.HIGH
+        flag.penalty >= 14 -> RiskLevel.MODERATE
+        else -> RiskLevel.LOW
+    }
+
+    private fun evidenceFor(
+        flag: ScamFlag,
+        vehicle: Vehicle,
+        rawListingText: String,
+        marketMedianPrice: Double?,
+        lower: String
+    ): String = when (flag) {
+        ScamFlag.ABNORMALLY_LOW_PRICE -> {
+            if (marketMedianPrice != null && marketMedianPrice > 0.0) {
+                "Prix demandé ${vehicle.askingPrice.toInt()} € contre une médiane de ${marketMedianPrice.toInt()} €"
+            } else "Prix demandé ${vehicle.askingPrice.toInt()} € très bas"
+        }
+        ScamFlag.VIN_MISSING_OR_INVALID ->
+            if (vehicle.vin.isBlank()) "Aucun VIN dans l'annonce" else "VIN fourni invalide : ${vehicle.vin.take(40)}"
+        ScamFlag.CAR_PASS_MISSING_OR_DOUBTFUL ->
+            "Aucune mention Car-Pass dans une annonce belge"
+        ScamFlag.SELLER_IDENTITY_MISMATCH ->
+            "Vendeur déclaré : ${vehicle.sellerName.ifBlank { "non renseigné" }}"
+        ScamFlag.SUSPICIOUS_MILEAGE ->
+            "Kilométrage annoncé : ${vehicle.mileageKm} km"
+        else -> matchedKeywordEvidence(lower, flag.key)
+    }
+
+    private fun matchedKeywordEvidence(lower: String, flagKey: String): String {
+        val keywords = when (flagKey) {
+            ScamFlag.DEPOSIT_BEFORE_VISIT.key -> listOf("acompte", "virement avant", "western union", "anzahlung")
+            ScamFlag.OFF_PLATFORM_PAYMENT.key -> listOf("crypto", "bitcoin", "usdt", "espèces uniquement", "mandat cash", "paysafecard", "cash app", "paiement hors circuit")
+            ScamFlag.REFUSES_PHYSICAL_VISIT.key -> listOf("pas de visite", "impossible de visiter", "aucune visite", "keine besichtigung")
+            ScamFlag.REFUSES_TEST_DRIVE.key -> listOf("pas d'essai", "sans essai", "keine probefahrt", "geen proefrit")
+            ScamFlag.EXCESSIVE_PRESSURE.key -> listOf("urgent aujourd'hui", "premier arrivé", "urgent départ", "dernier prix", "sous 24h")
+            ScamFlag.DOUBTFUL_DELIVERY_CARRIER.key -> listOf("transporteur", "livraison", "shipping", "versand")
+            ScamFlag.ABROAD_DOUBTFUL_PAYMENT.key -> listOf("étranger", "allemagne", "espagne", "italie", "pologne", "roumanie", "transporteur", "acompte", "virement")
+            ScamFlag.GENERIC_OR_DUPLICATE_PHOTOS.key -> listOf("photo", "image", "illustration")
+            ScamFlag.INCONSISTENT_HISTORY.key -> listOf("historique", "entretien", "km")
+            ScamFlag.DOCUMENTS_MISSING.key -> listOf("carte grise", "facture", "coc")
+            else -> emptyList()
+        }
+        val found = keywords.filter { it in lower }
+        return if (found.isNotEmpty()) "Termes relevés dans l'annonce : ${found.joinToString(", ")}" else "Signal déclaré manuellement"
+    }
+
+    private fun verificationFor(flag: ScamFlag, vehicle: Vehicle): String = when (flag) {
+        ScamFlag.ABNORMALLY_LOW_PRICE -> "Comparer à des annonces comparables et vérifier l'état réel avant toute offre"
+        ScamFlag.DEPOSIT_BEFORE_VISIT -> "Refuser tout versement avant visite physique et essai"
+        ScamFlag.OFF_PLATFORM_PAYMENT -> "Payer uniquement par virement bancaire traçable après livraison des documents"
+        ScamFlag.REFUSES_PHYSICAL_VISIT -> "Exiger une visite sur place ou faire inspecter le véhicule par un tiers"
+        ScamFlag.REFUSES_TEST_DRIVE -> "Exiger un essai routier avec assurance avant achat"
+        ScamFlag.VIN_MISSING_OR_INVALID -> "Demander le VIN 17 caractères et le comparer aux documents"
+        ScamFlag.DOCUMENTS_MISSING -> "Demander carte grise, facture, COC et Car-Pass"
+        ScamFlag.SELLER_IDENTITY_MISMATCH -> "Vérifier pièce d'identité et mandat de vente"
+        ScamFlag.CAR_PASS_MISSING_OR_DOUBTFUL -> "Demander le Car-Pass pour un véhicule belge"
+        ScamFlag.GENERIC_OR_DUPLICATE_PHOTOS -> "Demander des photos datées et une preuve de présence du véhicule"
+        ScamFlag.EXCESSIVE_PRESSURE -> "Prendre le temps des vérifications, ignorer l'urgence annoncée"
+        ScamFlag.DOUBTFUL_DELIVERY_CARRIER -> "Refuser la livraison payée d'avance par transporteur"
+        ScamFlag.INCONSISTENT_HISTORY -> "Croiser kilométrage, entretien et historique administratif"
+        ScamFlag.ABROAD_DOUBTFUL_PAYMENT -> "Se déplacer ou mandater un inspecteur avant tout paiement"
+        ScamFlag.SUSPICIOUS_MILEAGE -> "Vérifier le kilométrage via Car-Pass, contrôle technique et factures"
+        ScamFlag.CONTRADICTORY_INFO -> "Demander copies des documents et clarifier les contradictions"
+        ScamFlag.PHOTOS_DESCRIPTION_MISMATCH -> "Comparer chaque photo à la description écrite"
     }
 
     fun evaluate(

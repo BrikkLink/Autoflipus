@@ -2,10 +2,14 @@ package com.example.data.ai
 
 import android.util.Log
 import com.example.data.marketplace.LiveMarketplaceFetcher
+import com.example.domain.engine.ListingDataQuality
+import com.example.domain.engine.ListingDedupEngine
 import com.example.domain.engine.ListingParserEngine
 import com.example.domain.engine.ParsedListingDraft
 import com.example.domain.model.LiveWebListing
 import com.example.domain.model.LiveWebSearchResult
+import com.example.domain.model.SourceFetchReport
+import com.example.domain.model.SourceStatus
 import com.example.domain.model.Vehicle
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -406,7 +410,7 @@ open class AutoFlipAiService {
                 val directListings = directSearch?.listings.orEmpty()
 
                 val aiByUrl = aiListings.associateBy {
-                    it.listingUrl.substringBefore("?").lowercase()
+                    ListingDedupEngine.canonicalUrl(it.listingUrl)
                 }
 
                 val rawMerged = (directListings + aiListings)
@@ -419,10 +423,8 @@ open class AutoFlipAiService {
                             snippet = it.summary
                         )
                     }
-                    .distinctBy { it.listingUrl.substringBefore("?").lowercase() }
-                    .distinctBy { "${it.title.lowercase().take(48)}_${it.sourcePlatform.lowercase()}" }
                     .map { item ->
-                        val aiMatch = aiByUrl[item.listingUrl.substringBefore("?").lowercase()]
+                        val aiMatch = aiByUrl[ListingDedupEngine.canonicalUrl(item.listingUrl)]
                         if (aiMatch != null) {
                             item.copy(
                                 imageUrl = item.imageUrl.ifBlank { aiMatch.imageUrl },
@@ -435,15 +437,17 @@ open class AutoFlipAiService {
                     }
                     .toList()
 
-                val pricedOrFb = rawMerged.filter {
+                val deduped = ListingDedupEngine.deduplicate(rawMerged)
+                val pricedOrFb = deduped.listings.filter {
                     it.askingPrice >= 400.0 || "facebook" in it.sourceDomain.lowercase()
                 }
-                val mergedListings = (if (pricedOrFb.size >= 5) pricedOrFb else rawMerged)
+                val mergedListings = (if (pricedOrFb.size >= 5) pricedOrFb else deduped.listings)
                     .sortedByDescending { LiveMarketplaceFetcher.listingRelevanceScore(it) }
                     .take(75)
 
                 if (mergedListings.isNotEmpty()) {
                     val finalListings = LiveMarketplaceFetcher.enrichListingsMetadata(mergedListings)
+                        .map { ListingDataQuality.refreshConfidence(it) }
                     val mergedSources = (
                         aiSearch?.verifiedWebSources.orEmpty() +
                             directSearch?.verifiedWebSources.orEmpty() +
@@ -455,12 +459,26 @@ open class AutoFlipAiService {
                             directSearch?.searchQueriesExecuted.orEmpty()
                         ).filter(String::isNotBlank).distinct()
 
+                    val aiReport = SourceFetchReport(
+                        sourceId = "ai_google_search",
+                        label = "Recherche IA Google Search",
+                        country = countryFilter,
+                        status = when {
+                            aiSearch != null -> if (aiListings.isEmpty()) SourceStatus.EMPTY else SourceStatus.OK
+                            else -> SourceStatus.NETWORK_ERROR
+                        },
+                        resultCount = aiListings.size,
+                        message = aiResult.exceptionOrNull()?.let { formatAiErrorSummary(it) }.orEmpty()
+                    )
+
                     Result.success(
                         LiveWebSearchResult(
                             queryUsed = cleanedQuery,
                             listings = finalListings,
                             verifiedWebSources = mergedSources,
-                            searchQueriesExecuted = mergedQueries
+                            searchQueriesExecuted = mergedQueries,
+                            sourceReports = directSearch?.sourceReports.orEmpty() + aiReport,
+                            duplicatesMerged = deduped.mergedCount
                         )
                     )
                 } else {
@@ -554,11 +572,11 @@ open class AutoFlipAiService {
                             brand = v.brand.takeIf { it != "À préciser" } ?: domain.substringBefore("."),
                             model = v.model.takeIf { it != "À préciser" } ?: "",
                             version = "",
-                            year = v.year,
-                            mileageKm = v.mileageKm,
-                            fuel = v.fuel,
-                            gearbox = v.gearbox,
-                            powerHp = v.powerHp,
+                            year = if (heuristic.hasYear) v.year else 0,
+                            mileageKm = if (heuristic.hasMileage) v.mileageKm else 0,
+                            fuel = if (heuristic.hasFuel) v.fuel else "À vérifier",
+                            gearbox = if (heuristic.hasGearbox) v.gearbox else "À vérifier",
+                            powerHp = if (heuristic.hasPower) v.powerHp else 0,
                             askingPrice = v.askingPrice,
                             originCountry = detectedCountry,
                             location = "",
@@ -566,9 +584,12 @@ open class AutoFlipAiService {
                             sourcePlatform = prettyPlatformName(domain),
                             sourceDomain = domain,
                             listingUrl = uri,
-                            summary = "Résultat web vérifié sur ${domain.ifBlank { "portail auto" }} — ouvrez l'annonce pour vérifier le détail complet.",
-                            isCommercialOrUtility = listOf("utilitaire", "fourgon", "camion", "transit", "sprinter", "crafter", "trafic", "berlingo", "partner", "truckscout").any { it in title.lowercase() || it in domain.lowercase() }
-                        )
+                            summary = "Résultat de recherche web sur ${domain.ifBlank { "portail auto" }} — ouvrez l'annonce d'origine pour confirmer le prix et le kilométrage.",
+                            isCommercialOrUtility = listOf("utilitaire", "fourgon", "camion", "transit", "sprinter", "crafter", "trafic", "berlingo", "partner", "truckscout").any { it in title.lowercase() || it in domain.lowercase() },
+                            retrievedAtMs = System.currentTimeMillis(),
+                            extractionMethod = "SEARCH_SNIPPET",
+                            confidenceScore = 0
+                        ).let { ListingDataQuality.refreshConfidence(it) }
                     )
                 }
             }
@@ -650,7 +671,7 @@ open class AutoFlipAiService {
                     brand = brand.ifBlank { title.split(" ").firstOrNull().orEmpty() },
                     model = model.ifBlank { title.split(" ").drop(1).take(2).joinToString(" ") },
                     version = item.optString("version", ""),
-                    year = item.optInt("year", 2020).coerceIn(1990, 2027),
+                    year = item.optInt("year", 0).let { if (it in 1950..2035) it else 0 },
                     mileageKm = item.optInt("mileageKm", 0).coerceAtLeast(0),
                     fuel = item.optString("fuel", "À vérifier").ifBlank { "À vérifier" },
                     gearbox = item.optString("gearbox", "À vérifier").ifBlank { "À vérifier" },
@@ -666,8 +687,11 @@ open class AutoFlipAiService {
                         it.startsWith("http://") || it.startsWith("https://")
                     }.orEmpty(),
                     summary = item.optString("summary", ""),
-                    isCommercialOrUtility = item.optBoolean("isCommercialOrUtility", false)
-                )
+                    isCommercialOrUtility = item.optBoolean("isCommercialOrUtility", false),
+                    retrievedAtMs = System.currentTimeMillis(),
+                    extractionMethod = "AI_SEARCH",
+                    confidenceScore = 0
+                ).let { ListingDataQuality.refreshConfidence(it) }
             }
         }.getOrElse {
             Log.w(TAG, "Failed to parse grounded JSON listings, falling back to groundingChunks", it)
@@ -747,11 +771,11 @@ open class AutoFlipAiService {
                 brand = v.brand.takeIf { it != "À préciser" } ?: domain.substringBefore("."),
                 model = v.model.takeIf { it != "À préciser" } ?: "",
                 version = "",
-                year = v.year,
-                mileageKm = v.mileageKm,
-                fuel = v.fuel,
-                gearbox = v.gearbox,
-                powerHp = v.powerHp,
+                year = if (heuristic.hasYear) v.year else 0,
+                mileageKm = if (heuristic.hasMileage) v.mileageKm else 0,
+                fuel = if (heuristic.hasFuel) v.fuel else "À vérifier",
+                gearbox = if (heuristic.hasGearbox) v.gearbox else "À vérifier",
+                powerHp = if (heuristic.hasPower) v.powerHp else 0,
                 askingPrice = v.askingPrice,
                 originCountry = inferCountryFromDomain(domain),
                 location = "",
@@ -762,8 +786,11 @@ open class AutoFlipAiService {
                 summary = "Résultat web trouvé sur ${prettyPlatformName(domain)}.",
                 isCommercialOrUtility = listOf("utilitaire", "fourgon", "camion", "transit", "sprinter", "crafter", "trafic", "truckscout").any {
                     it in label.lowercase() || it in domain.lowercase()
-                }
-            )
+                },
+                retrievedAtMs = System.currentTimeMillis(),
+                extractionMethod = "SEARCH_SNIPPET",
+                confidenceScore = 0
+            ).let { ListingDataQuality.refreshConfidence(it) }
         }.toList()
     }
 }

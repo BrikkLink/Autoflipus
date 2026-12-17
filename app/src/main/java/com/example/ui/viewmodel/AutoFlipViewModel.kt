@@ -8,6 +8,8 @@ import com.example.data.ai.BilingualNegotiationDraft
 import com.example.data.repository.AutoFlipDataSource
 import com.example.data.repository.AutoFlipRepository
 import com.example.domain.engine.AntiScamRadarEngine
+import com.example.domain.engine.ListingDedupEngine
+import com.example.domain.engine.ListingFreshness
 import com.example.domain.engine.ListingParserEngine
 import com.example.domain.engine.ParsedListingDraft
 import com.example.domain.engine.ProfitabilityEngine
@@ -76,7 +78,14 @@ data class DashboardKpis(
     val negotiatingCount: Int = 0,
     val purchasedCount: Int = 0,
     val soldCount: Int = 0,
+    /** REALIZED net profit: only SOLD vehicles with an actual sale price. */
     val cumulativeNetProfit: Double = 0.0,
+    /** ESTIMATED net margin of open opportunities (never realized profit). */
+    val estimatedPipelinePotential: Double = 0.0,
+    val estimatedPipelineIsHypothetical: Boolean = true,
+    val visitsPlannedCount: Int = 0,
+    val inPreparationCount: Int = 0,
+    val forSaleCount: Int = 0,
     val averageMarginPercent: Double = 0.0,
     val bestOpportunities: List<Pair<Vehicle, ProfitabilityReport>> = emptyList(),
     val recentVehicles: List<Vehicle> = emptyList()
@@ -208,6 +217,7 @@ class AutoFlipViewModel(
 
     private val seenListingUrls = mutableSetOf<String>()
     private var hasBaselineListings = false
+    private var lastAppliedQuery: String? = null
     private var liveWatchJob: Job? = null
 
     init {
@@ -352,16 +362,28 @@ class AutoFlipViewModel(
         }.getOrDefault("à l'instant")
         _lastLiveSyncLabel.value = "MàJ $timeLabel"
 
-        fun normUrl(url: String): String = url.substringBefore("?").lowercase()
+        fun normUrl(url: String): String = ListingDedupEngine.canonicalUrl(url)
 
         val incoming = result.listings
         if (!hasBaselineListings) {
             seenListingUrls.addAll(incoming.map { normUrl(it.listingUrl) })
             hasBaselineListings = true
+            lastAppliedQuery = result.queryUsed
             _liveListingsState.value = AiTaskState.Success(result)
             syncWatchPrefs()
             return
         }
+
+        val previous = (_liveListingsState.value as? AiTaskState.Success)?.data
+        val sameQuery = lastAppliedQuery == result.queryUsed
+        val expiredFromPreviousScan = if (previous != null && sameQuery && incoming.isNotEmpty()) {
+            val incomingKeys = incoming.map { normUrl(it.listingUrl) }.toSet()
+            ListingFreshness.reconcileWithPreviousScan(previous.listings, incoming)
+                .filter { it.isPossiblyExpired && normUrl(it.listingUrl) !in incomingKeys }
+        } else {
+            emptyList()
+        }
+        lastAppliedQuery = result.queryUsed
 
         val freshDrops = mutableListOf<LiveWebListing>()
         val existingList = mutableListOf<LiveWebListing>()
@@ -375,7 +397,7 @@ class AutoFlipViewModel(
             }
         }
 
-        val ordered = (freshDrops + existingList)
+        val ordered = (freshDrops + existingList + expiredFromPreviousScan)
         _liveListingsState.value = AiTaskState.Success(result.copy(listings = ordered))
         syncWatchPrefs()
 
@@ -423,14 +445,24 @@ class AutoFlipViewModel(
         val purchasedCount = vehicles.count {
             it.statusEnum in listOf(CrmStatus.PURCHASED, CrmStatus.IN_PREP, CrmStatus.FOR_SALE)
         }
-        val soldVehicles = reports.filter { it.first.statusEnum == CrmStatus.SOLD }
-        val cumulativeNet = soldVehicles.sumOf { (v, r) ->
-            val actualSale = v.salePrice ?: r.realistic.resalePrice
+        val visitsPlannedCount = vehicles.count { it.statusEnum == CrmStatus.VISIT_PLANNED }
+        val inPreparationCount = vehicles.count { it.statusEnum == CrmStatus.IN_PREP || it.statusEnum == CrmStatus.PURCHASED }
+        val forSaleCount = vehicles.count { it.statusEnum == CrmStatus.FOR_SALE }
+        // Only vehicles with a REAL recorded sale price count as realized profit.
+        val realizedSales = reports.filter { (v, _) ->
+            v.statusEnum == CrmStatus.SOLD && v.salePrice != null && (v.salePrice ?: 0.0) > 0.0
+        }
+        val cumulativeNet = realizedSales.sumOf { (v, r) ->
+            val actualSale = v.salePrice ?: 0.0
             actualSale - r.totalCost - r.sellingFees
         }
-        val avgMargin = if (soldVehicles.isNotEmpty()) {
-            soldVehicles.map { (v, r) ->
-                val actualSale = v.salePrice ?: r.realistic.resalePrice
+        val soldCount = reports.count { it.first.statusEnum == CrmStatus.SOLD }
+        val pipelinePotential = opportunities
+            .filterNot { it.first.statusEnum == CrmStatus.SOLD || it.first.statusEnum == CrmStatus.ABANDONED }
+            .sumOf { it.second.realistic.netMargin }
+        val avgMargin = if (realizedSales.isNotEmpty()) {
+            realizedSales.map { (v, r) ->
+                val actualSale = v.salePrice ?: 0.0
                 val net = actualSale - r.totalCost - r.sellingFees
                 if (r.totalCost > 0) (net / r.totalCost) * 100.0 else 0.0
             }.average()
@@ -446,8 +478,12 @@ class AutoFlipViewModel(
             riskyCount = riskyCount,
             negotiatingCount = negotiatingCount,
             purchasedCount = purchasedCount,
-            soldCount = soldVehicles.size,
+            soldCount = soldCount,
             cumulativeNetProfit = cumulativeNet,
+            estimatedPipelinePotential = pipelinePotential,
+            visitsPlannedCount = visitsPlannedCount,
+            inPreparationCount = inPreparationCount,
+            forSaleCount = forSaleCount,
             averageMarginPercent = avgMargin,
             bestOpportunities = opportunities.take(5),
             recentVehicles = vehicles.take(8)

@@ -1,9 +1,14 @@
 package com.example.data.marketplace
 
 import android.util.Log
+import com.example.domain.engine.ListingDataQuality
+import com.example.domain.engine.ListingDedupEngine
 import com.example.domain.engine.ListingParserEngine
+import com.example.domain.engine.SourcingCriteriaParser
 import com.example.domain.model.LiveWebListing
 import com.example.domain.model.LiveWebSearchResult
+import com.example.domain.model.SourceFetchReport
+import com.example.domain.model.SourceStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -51,6 +56,42 @@ object LiveMarketplaceFetcher {
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+    private data class HttpFetchResult(val code: Int?, val body: String?, val error: String?)
+
+    private class SourceFetchException(
+        val status: SourceStatus,
+        val httpCode: Int? = null,
+        override val message: String
+    ) : Exception(message)
+
+    private data class SourceTask(
+        val id: String,
+        val label: String,
+        val country: String,
+        val block: suspend () -> List<LiveWebListing>
+    )
+
+    private data class SourceOutcome(
+        val listings: List<LiveWebListing>,
+        val report: SourceFetchReport
+    )
+
+    private fun nowMs(): Long = System.currentTimeMillis()
+
+    private fun stampListing(
+        listing: LiveWebListing,
+        method: String,
+        retrievedAtMs: Long = nowMs(),
+        publishedAtMs: Long = listing.publishedAtMs
+    ): LiveWebListing {
+        val withMeta = listing.copy(
+            extractionMethod = method,
+            retrievedAtMs = retrievedAtMs,
+            publishedAtMs = publishedAtMs
+        )
+        return ListingDataQuality.refreshConfidence(withMeta)
+    }
+
     private fun isGenericBrowseQuery(query: String): Boolean {
         val lower = query.trim().lowercase()
         return lower.isBlank() ||
@@ -88,48 +129,48 @@ object LiveMarketplaceFetcher {
         val encodedQuery = if (searchKeyword.isNotBlank()) URLEncoder.encode(searchKeyword, "UTF-8") else ""
         val webSearchTerm = if (searchKeyword.isNotBlank()) searchKeyword else "Volkswagen OR BMW OR Audi OR Peugeot OR Renault"
 
-        val tasks = buildList<Pair<String, suspend () -> List<LiveWebListing>>> {
+        val tasks = buildList<SourceTask> {
             val upperCountry = countryFilter.uppercase()
 
             // 1. Public multi-site Bing Search RSS feeds + Direct Portals (BE)
             if (upperCountry == "TOUS" || upperCountry == "BE") {
-                add("bing_be" to {
-                    fetchBingRss(
+                add(SourceTask("bing_be", "Recherche web BE (Bing RSS)", "BE") {
+                    fetchBingRssOrThrow(
                         searchQuery = "($webSearchTerm) (site:autoscout24.be/fr/offres OR site:2ememain.be/v/autos OR site:gocar.be/fr/voitures OR site:autovlan.be) -actu -essai -conseils",
                         defaultCountry = "BE",
                         budgetInt = budgetInt
                     )
                 })
-                add("autoscout_be" to {
+                add(SourceTask("autoscout_be", "AutoScout24.be", "BE") {
                     val qParam = if (encodedQuery.isNotBlank()) "&q=$encodedQuery" else ""
                     val priceParam = budgetInt?.let { "&priceto=$it" }.orEmpty()
-                    fetchPortalHtml(
+                    fetchPortalHtmlOrThrow(
                         url = "https://www.autoscout24.be/fr/lst?sort=age&desc=1&cy=B&atype=C$qParam$priceParam",
                         sourceName = "AutoScout24.be",
                         domain = "autoscout24.be",
                         country = "BE"
                     )
                 })
-                add("2ememain_be" to {
+                add(SourceTask("2ememain_be", "2ememain.be", "BE") {
                     val url = if (encodedQuery.isNotBlank()) {
                         "https://www.2ememain.be/l/autos/q/$encodedQuery/"
                     } else {
                         "https://www.2ememain.be/l/autos/"
                     }
-                    fetchPortalHtml(
+                    fetchPortalHtmlOrThrow(
                         url = url,
                         sourceName = "2ememain.be",
                         domain = "2ememain.be",
                         country = "BE"
                     )
                 })
-                add("gocar_be" to {
+                add(SourceTask("gocar_be", "Gocar.be", "BE") {
                     val url = if (encodedQuery.isNotBlank()) {
                         "https://www.gocar.be/fr/voitures-d-occasion?q=$encodedQuery"
                     } else {
                         "https://www.gocar.be/fr/voitures-d-occasion"
                     }
-                    fetchPortalHtml(
+                    fetchPortalHtmlOrThrow(
                         url = url,
                         sourceName = "Gocar.be",
                         domain = "gocar.be",
@@ -140,30 +181,30 @@ object LiveMarketplaceFetcher {
 
             // 2. FR portals & search RSS
             if (upperCountry == "TOUS" || upperCountry == "FR") {
-                add("bing_fr" to {
-                    fetchBingRss(
+                add(SourceTask("bing_fr", "Recherche web FR (Bing RSS)", "FR") {
+                    fetchBingRssOrThrow(
                         searchQuery = "($webSearchTerm) (site:leboncoin.fr/ad/voitures OR site:lacentrale.fr/auto-occasion-annonce OR site:autoscout24.fr/offres OR site:paruvendu.fr/a/voiture-occasion) -actu -essai -guide",
                         defaultCountry = "FR",
                         budgetInt = budgetInt
                     )
                 })
-                add("autoscout_fr" to {
+                add(SourceTask("autoscout_fr", "AutoScout24.fr", "FR") {
                     val qParam = if (encodedQuery.isNotBlank()) "&q=$encodedQuery" else ""
                     val priceParam = budgetInt?.let { "&priceto=$it" }.orEmpty()
-                    fetchPortalHtml(
+                    fetchPortalHtmlOrThrow(
                         url = "https://www.autoscout24.fr/lst?sort=age&desc=1&cy=F&atype=C$qParam$priceParam",
                         sourceName = "AutoScout24.fr",
                         domain = "autoscout24.fr",
                         country = "FR"
                     )
                 })
-                add("paruvendu_fr" to {
+                add(SourceTask("paruvendu_fr", "ParuVendu", "FR") {
                     val url = if (encodedQuery.isNotBlank()) {
                         "https://www.paruvendu.fr/auto-moto/listefo/default/default?kw=$encodedQuery"
                     } else {
                         "https://www.paruvendu.fr/auto-moto/listefo/default/default"
                     }
-                    fetchPortalHtml(
+                    fetchPortalHtmlOrThrow(
                         url = url,
                         sourceName = "ParuVendu",
                         domain = "paruvendu.fr",
@@ -174,31 +215,31 @@ object LiveMarketplaceFetcher {
 
             // 3. DE / NL portals & search RSS
             if (upperCountry == "TOUS" || upperCountry == "DE" || upperCountry == "NL") {
-                add("bing_de_nl" to {
+                add(SourceTask("bing_de_nl", "Recherche web DE/NL (Bing RSS)", if (upperCountry == "NL") "NL" else "DE") {
                     val proExtra = if (includeCommercial) " OR site:truckscout24.de" else ""
-                    fetchBingRss(
+                    fetchBingRssOrThrow(
                         searchQuery = "($webSearchTerm) (site:mobile.de/fahrzeuge OR site:kleinanzeigen.de/s-anzeige OR site:autoscout24.de/angebote OR site:marktplaats.nl/v/auto-s$proExtra) -news -ratgeber -test",
                         defaultCountry = if (upperCountry == "NL") "NL" else "DE",
                         budgetInt = budgetInt
                     )
                 })
-                add("kleinanzeigen_de" to {
+                add(SourceTask("kleinanzeigen_de", "Kleinanzeigen", "DE") {
                     val url = if (encodedQuery.isNotBlank()) {
                         "https://www.kleinanzeigen.de/s-autos/$encodedQuery/k0c216"
                     } else {
                         "https://www.kleinanzeigen.de/s-autos/c216"
                     }
-                    fetchPortalHtml(
+                    fetchPortalHtmlOrThrow(
                         url = url,
                         sourceName = "Kleinanzeigen",
                         domain = "kleinanzeigen.de",
                         country = "DE"
                     )
                 })
-                add("autoscout_de" to {
+                add(SourceTask("autoscout_de", "AutoScout24.de", "DE") {
                     val qParam = if (encodedQuery.isNotBlank()) "&q=$encodedQuery" else ""
                     val priceParam = budgetInt?.let { "&priceto=$it" }.orEmpty()
-                    fetchPortalHtml(
+                    fetchPortalHtmlOrThrow(
                         url = "https://www.autoscout24.de/lst?sort=age&desc=1&cy=D&atype=C$qParam$priceParam",
                         sourceName = "AutoScout24.de",
                         domain = "autoscout24.de",
@@ -209,13 +250,13 @@ object LiveMarketplaceFetcher {
 
             // 4. Commercial vehicles & utility portals
             if (includeCommercial) {
-                add("bing_pro" to {
+                add(SourceTask("bing_pro", "Recherche utilitaires (Bing RSS)", if (upperCountry == "TOUS") "BE" else upperCountry) {
                     val proQuery = if (searchKeyword.isNotBlank()) {
                         "($searchKeyword utilitaire OR fourgon)"
                     } else {
                         "(utilitaire OR fourgon OR Sprinter OR Trafic OR Transit)"
                     }
-                    fetchBingRss(
+                    fetchBingRssOrThrow(
                         searchQuery = "$proQuery (site:autoscout24.be OR site:2ememain.be OR site:leboncoin.fr OR site:truckscout24.de)",
                         defaultCountry = if (upperCountry == "TOUS") "BE" else upperCountry,
                         budgetInt = budgetInt
@@ -224,7 +265,7 @@ object LiveMarketplaceFetcher {
             }
 
             // 5. Public Facebook Marketplace & public Facebook auto groups indexed on the web
-            add("bing_fb_public" to {
+            add(SourceTask("bing_fb_public", "Facebook public (Bing RSS)", if (upperCountry == "TOUS") "BE" else upperCountry) {
                 val geoTerm = when (upperCountry) {
                     "BE" -> "Belgique"
                     "FR" -> "France"
@@ -233,7 +274,7 @@ object LiveMarketplaceFetcher {
                     else -> "Belgique OR France OR Allemagne"
                 }
                 val fbTerm = if (searchKeyword.isNotBlank()) searchKeyword else "voiture occasion OR auto"
-                fetchBingRss(
+                fetchBingRssOrThrow(
                     searchQuery = "($fbTerm) ($geoTerm) (site:facebook.com/marketplace OR site:facebook.com/groups)",
                     defaultCountry = if (upperCountry == "TOUS") "BE" else upperCountry,
                     budgetInt = budgetInt
@@ -241,7 +282,7 @@ object LiveMarketplaceFetcher {
             })
 
             // 6. DuckDuckGo Lite HTML backup across all sites
-            add("ddg_all" to {
+            add(SourceTask("ddg_all", "DuckDuckGo (recherche web)", "EU") {
                 val siteClause = when (upperCountry) {
                     "BE" -> "site:autoscout24.be OR site:2ememain.be OR site:gocar.be OR site:autovlan.be"
                     "FR" -> "site:leboncoin.fr OR site:lacentrale.fr OR site:autoscout24.fr OR site:paruvendu.fr"
@@ -250,26 +291,72 @@ object LiveMarketplaceFetcher {
                     else -> "site:autoscout24.be OR site:2ememain.be OR site:leboncoin.fr OR site:lacentrale.fr OR site:mobile.de OR site:kleinanzeigen.de OR site:marktplaats.nl"
                 }
                 val ddgTerm = if (searchKeyword.isNotBlank()) searchKeyword else "occasion Golf BMW Peugeot"
-                fetchDuckDuckGoLite("$ddgTerm ($siteClause)", budgetInt)
+                fetchDuckDuckGoLiteOrThrow("$ddgTerm ($siteClause)", budgetInt)
             })
         }
 
-        val errors = mutableListOf<Throwable>()
-        val results = coroutineScope {
-            tasks.map { (name, block) ->
+        val outcomes = coroutineScope {
+            tasks.map { task ->
                 async {
+                    val started = System.currentTimeMillis()
                     try {
-                        block()
+                        val listings = task.block()
+                        SourceOutcome(
+                            listings = listings,
+                            report = SourceFetchReport(
+                                sourceId = task.id,
+                                label = task.label,
+                                country = task.country,
+                                status = if (listings.isEmpty()) SourceStatus.EMPTY else SourceStatus.OK,
+                                resultCount = listings.size,
+                                message = if (listings.isEmpty()) {
+                                    "Aucune annonce extraite (page protégée, vide ou structure modifiée)."
+                                } else "",
+                                durationMs = System.currentTimeMillis() - started
+                            )
+                        )
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: SourceFetchException) {
+                        logWarn("Source ${task.id} failed: ${e.message}")
+                        SourceOutcome(
+                            listings = emptyList(),
+                            report = SourceFetchReport(
+                                sourceId = task.id,
+                                label = task.label,
+                                country = task.country,
+                                status = e.status,
+                                httpCode = e.httpCode,
+                                message = e.message,
+                                durationMs = System.currentTimeMillis() - started
+                            )
+                        )
                     } catch (t: Throwable) {
-                        logWarn("Source $name failed: ${t.message}")
-                        synchronized(errors) { errors.add(t) }
-                        emptyList()
+                        logWarn("Source ${task.id} failed: ${t.message}")
+                        val status = if (t is UnknownHostException || t is java.io.IOException) {
+                            SourceStatus.NETWORK_ERROR
+                        } else {
+                            SourceStatus.PARSE_ERROR
+                        }
+                        SourceOutcome(
+                            listings = emptyList(),
+                            report = SourceFetchReport(
+                                sourceId = task.id,
+                                label = task.label,
+                                country = task.country,
+                                status = status,
+                                message = t.localizedMessage ?: t.javaClass.simpleName,
+                                durationMs = System.currentTimeMillis() - started
+                            )
+                        )
                     }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll()
         }
+
+        val reports = outcomes.map { it.report }
+        val results = outcomes.flatMap { it.listings }
+        val criteria = SourcingCriteriaParser.parse(rawTrimmed, maxBudget, includeCommercial)
 
         val baseFiltered = results
             .asSequence()
@@ -278,63 +365,92 @@ object LiveMarketplaceFetcher {
             .filter { item ->
                 budgetInt == null || item.askingPrice <= 0.0 || item.askingPrice <= budgetInt
             }
-            .distinctBy { it.listingUrl.substringBefore("?").lowercase() }
-            .distinctBy { "${it.title.lowercase().take(48)}_${it.sourcePlatform.lowercase()}" }
+            .filter { SourcingCriteriaParser.matches(it, criteria) }
             .toList()
 
         val pricedOrFb = baseFiltered.filter {
             it.askingPrice >= 400.0 || "facebook" in it.sourceDomain.lowercase()
         }
         val orderedPool = if (pricedOrFb.size >= 5) pricedOrFb else baseFiltered
-        val filtered = orderedPool
+        val dedup = ListingDedupEngine.deduplicate(orderedPool)
+        val filtered = dedup.listings
             .sortedByDescending { listingRelevanceScore(it) }
             .take(75)
 
         if (filtered.isEmpty()) {
-            val isOffline = errors.any { it is UnknownHostException } && errors.size == tasks.size
-            val msg = if (isOffline) {
-                "Connexion Internet indisponible sur l'appareil/émulateur. Activez le réseau et réessayez."
-            } else {
-                "Aucune offre récupérée sur les portails web pour « $displayQuery ». Essayez un mot-clé plus large (ex: Golf, BMW, Renault)."
+            val failed = reports.filter { it.status != SourceStatus.OK && it.status != SourceStatus.EMPTY }
+            val isOffline = failed.isNotEmpty() && failed.all { it.status == SourceStatus.NETWORK_ERROR }
+            val failedSummary = failed.joinToString("; ") { report ->
+                "${report.label}: ${report.status.label}${report.httpCode?.let { " ($it)" }.orEmpty()}"
+            }
+            val msg = when {
+                isOffline -> "Connexion Internet indisponible sur l'appareil/émulateur. Activez le réseau et réessayez."
+                results.isNotEmpty() -> "Aucune annonce ne correspond aux critères pour « $displayQuery »${if (criteria.hasStructuredFilters) " (filtres structurés actifs : marque, année, km, prix, carburant ou boîte)" else ""}."
+                failed.isNotEmpty() -> "Aucune offre récupérée pour « $displayQuery ». Sources en échec : $failedSummary"
+                else -> "Aucune offre récupérée sur les portails web pour « $displayQuery ». Essayez un mot-clé plus large (ex: Golf, BMW, Renault)."
             }
             Result.failure(IllegalStateException(msg))
         } else {
             val enriched = enrichListingsMetadata(filtered)
-            val sources = enriched.map { it.sourceDomain.ifBlank { it.sourcePlatform } }.distinct()
+            val refreshed = enriched.map { ListingDataQuality.refreshConfidence(it) }
+            val sources = refreshed.map { it.sourceDomain.ifBlank { it.sourcePlatform } }.distinct()
             Result.success(
                 LiveWebSearchResult(
                     queryUsed = displayQuery,
-                    listings = enriched,
+                    listings = refreshed,
                     verifiedWebSources = sources,
-                    searchQueriesExecuted = listOf(displayQuery)
+                    searchQueriesExecuted = listOf(displayQuery),
+                    sourceReports = reports,
+                    duplicatesMerged = dedup.mergedCount
                 )
             )
         }
     }
 
-    private fun executeGet(url: String): String? {
+    private fun executeGetDetailed(url: String): HttpFetchResult {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_UA)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "fr-BE,fr;q=0.9,nl;q=0.8,de;q=0.7,en;q=0.6")
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                logDebug("HTTP ${response.code} for $url")
-                return null
+        return try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string()
+                if (!response.isSuccessful) {
+                    logDebug("HTTP ${response.code} for $url")
+                    HttpFetchResult(response.code, null, "HTTP ${response.code}")
+                } else {
+                    HttpFetchResult(response.code, body, null)
+                }
             }
-            return response.body?.string()
+        } catch (e: java.io.IOException) {
+            HttpFetchResult(null, null, e.localizedMessage ?: e.javaClass.simpleName)
         }
     }
 
-    private fun fetchBingRss(
+    private fun executeGet(url: String): String? = executeGetDetailed(url).body
+
+    private fun requireBody(url: String, label: String): String {
+        val result = executeGetDetailed(url)
+        val body = result.body
+        if (body == null) {
+            val status = if (result.code != null) SourceStatus.HTTP_ERROR else SourceStatus.NETWORK_ERROR
+            throw SourceFetchException(status, result.code, "$label : ${result.error ?: "réponse vide"}")
+        }
+        if (body.isBlank()) {
+            throw SourceFetchException(SourceStatus.PARSE_ERROR, result.code, "$label : page vide")
+        }
+        return body
+    }
+
+    private fun fetchBingRssOrThrow(
         searchQuery: String,
         defaultCountry: String,
         budgetInt: Int?
     ): List<LiveWebListing> {
         val encoded = URLEncoder.encode(searchQuery, "UTF-8")
-        val xml = executeGet("https://www.bing.com/search?format=rss&count=25&q=$encoded") ?: return emptyList()
+        val xml = requireBody("https://www.bing.com/search?format=rss&count=25&q=$encoded", "Bing RSS")
         return parseBingRssXml(xml, defaultCountry, budgetInt)
     }
 
@@ -371,6 +487,7 @@ object LiveMarketplaceFetcher {
                     .map { resolveUrl(link, it) }
                     .firstOrNull { isLikelyListingPhotoUrl(it) }
                     .orEmpty()
+                val pubDateRaw = node.getElementsByTagName("pubDate").item(0)?.textContent.orEmpty()
 
                 if (link.startsWith("http") && title.isNotBlank()) {
                     val listing = buildListingFromSearchResult(
@@ -379,7 +496,9 @@ object LiveMarketplaceFetcher {
                         url = link,
                         snippet = description,
                         fallbackCountry = defaultCountry,
-                        imageUrl = rssImage
+                        imageUrl = rssImage,
+                        method = "SEARCH_RSS",
+                        publishedAtMs = parseRssDate(pubDateRaw)
                     )
                     if (listing != null && (budgetInt == null || listing.askingPrice <= 0.0 || listing.askingPrice <= budgetInt)) {
                         items.add(listing)
@@ -392,10 +511,32 @@ object LiveMarketplaceFetcher {
         return items
     }
 
-    private fun fetchDuckDuckGoLite(query: String, budgetInt: Int?): List<LiveWebListing> {
+    private fun fetchDuckDuckGoLiteOrThrow(query: String, budgetInt: Int?): List<LiveWebListing> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val html = executeGet("https://lite.duckduckgo.com/lite/?q=$encoded") ?: return emptyList()
+        val html = requireBody("https://lite.duckduckgo.com/lite/?q=$encoded", "DuckDuckGo")
         return parseDuckDuckGoLiteHtml(html, budgetInt)
+    }
+
+    internal fun parseRssDate(raw: String): Long {
+        val cleaned = raw.trim()
+        if (cleaned.isBlank()) return 0L
+        val patterns = listOf(
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEE, dd MMM yyyy HH:mm:ss Z",
+            "EEE, dd MMM yyyy HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                val format = java.text.SimpleDateFormat(pattern, java.util.Locale.US)
+                format.isLenient = false
+                format.parse(cleaned)?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
+        return 0L
     }
 
     internal fun parseDuckDuckGoLiteHtml(html: String, budgetInt: Int? = null): List<LiveWebListing> {
@@ -428,7 +569,8 @@ object LiveMarketplaceFetcher {
                 title = title,
                 url = actualUrl,
                 snippet = snippet,
-                fallbackCountry = "BE"
+                fallbackCountry = "BE",
+                method = "DUCKDUCKGO"
             )
             if (listing != null && (budgetInt == null || listing.askingPrice <= 0.0 || listing.askingPrice <= budgetInt)) {
                 listing
@@ -438,13 +580,13 @@ object LiveMarketplaceFetcher {
         }
     }
 
-    private fun fetchPortalHtml(
+    private fun fetchPortalHtmlOrThrow(
         url: String,
         sourceName: String,
         domain: String,
         country: String
     ): List<LiveWebListing> {
-        val html = executeGet(url) ?: return emptyList()
+        val html = requireBody(url, sourceName)
         return parsePortalHtml(html, url, sourceName, domain, country)
     }
 
@@ -585,11 +727,11 @@ object LiveMarketplaceFetcher {
         val description = obj.str("description")
         val heuristic = ListingParserEngine.parseFromTextHeuristic("$name $description", sourceName)
         val v = heuristic.vehicle
-        val finalPrice = if (price > 0.0) price else v.askingPrice
-        val finalKm = if (mileage > 0) mileage else v.mileageKm
+        val finalPrice = if (price > 0.0) price else if (heuristic.hasPrice) v.askingPrice else 0.0
+        val finalKm = if (mileage > 0) mileage else if (heuristic.hasMileage) v.mileageKm else 0
         val year = obj.str("vehicleModelDate").toIntOrNull()
             ?: obj.intVal("productionDate")?.takeIf { it in 1990..2027 }
-            ?: v.year
+            ?: if (heuristic.hasYear) v.year else 0
 
         val ldImage = extractJsonImageField(obj["image"], fullUrl)
             .ifBlank { extractJsonImageField(offersObj?.get("image"), fullUrl) }
@@ -602,7 +744,7 @@ object LiveMarketplaceFetcher {
         )
         val ldSellerName = sellerObj?.str("name").orEmpty().take(80)
 
-        return LiveWebListing(
+        return stampListing(LiveWebListing(
             id = "ld_${domain.hashCode()}_${idx}_${name.hashCode()}",
             title = decodeHtml(name),
             brand = obj.obj("brand")?.str("name").orEmpty().ifBlank { obj.str("brand").ifBlank { v.brand } },
@@ -610,9 +752,9 @@ object LiveMarketplaceFetcher {
             version = "",
             year = year,
             mileageKm = finalKm,
-            fuel = obj.str("fuelType").ifBlank { v.fuel },
-            gearbox = obj.str("vehicleTransmission").ifBlank { v.gearbox },
-            powerHp = v.powerHp,
+            fuel = obj.str("fuelType").ifBlank { if (heuristic.hasFuel) v.fuel else "À vérifier" },
+            gearbox = obj.str("vehicleTransmission").ifBlank { if (heuristic.hasGearbox) v.gearbox else "À vérifier" },
+            powerHp = if (heuristic.hasPower) v.powerHp else 0,
             askingPrice = finalPrice,
             originCountry = country,
             location = "",
@@ -626,7 +768,7 @@ object LiveMarketplaceFetcher {
             summary = decodeHtml(description).take(140)
                 .ifBlank { "Annonce en direct sur $sourceName ($country)." },
             isCommercialOrUtility = isCommercialText("$name $sourceName")
-        )
+        ), method = "JSON_LD")
     }
 
     private fun extractListingsFromNextData(
@@ -696,17 +838,17 @@ object LiveMarketplaceFetcher {
                         .take(80)
 
                     out.add(
-                        LiveWebListing(
+                        stampListing(LiveWebListing(
                             id = "nxt_${domain.hashCode()}_${i}_${title.hashCode()}",
                             title = decodeHtml(title),
                             brand = make.ifBlank { v.brand },
                             model = model.ifBlank { v.model },
                             version = version,
-                            year = v.year,
-                            mileageKm = v.mileageKm,
-                            fuel = v.fuel,
-                            gearbox = v.gearbox,
-                            powerHp = v.powerHp,
+                            year = if (heuristic.hasYear) v.year else 0,
+                            mileageKm = if (heuristic.hasMileage) v.mileageKm else 0,
+                            fuel = if (heuristic.hasFuel) v.fuel else "À vérifier",
+                            gearbox = if (heuristic.hasGearbox) v.gearbox else "À vérifier",
+                            powerHp = if (heuristic.hasPower) v.powerHp else 0,
                             askingPrice = parsedPrice,
                             originCountry = country,
                             location = locCity,
@@ -719,7 +861,7 @@ object LiveMarketplaceFetcher {
                             sellerName = nextSellerName,
                             summary = "Annonce directe $sourceName — touchez pour ouvrir ou calculer la marge.",
                             isCommercialOrUtility = isCommercialText(title)
-                        )
+                        ), method = "NEXT_DATA")
                     )
                 }
             }
@@ -755,22 +897,22 @@ object LiveMarketplaceFetcher {
             if (title.length < 6) return@forEachIndexed
             val heuristic = ListingParserEngine.parseFromTextHeuristic(text, sourceName)
             val v = heuristic.vehicle
-            if (v.askingPrice <= 0.0) return@forEachIndexed
+            if (!heuristic.hasPrice || v.askingPrice <= 0.0) return@forEachIndexed
             val fullUrl = resolveUrl(baseUrl, href).ifBlank { baseUrl }
             val cardImg = extractImgFromHtmlFragment(blockHtml, fullUrl)
             val cardPhone = extractSellerPhone(blockHtml)
             out.add(
-                LiveWebListing(
+                stampListing(LiveWebListing(
                     id = "card_${domain.hashCode()}_${idx}_${title.hashCode()}",
                     title = title.take(100),
                     brand = v.brand.takeIf { it != "À préciser" } ?: title.split(" ").firstOrNull().orEmpty(),
                     model = v.model.takeIf { it != "À préciser" } ?: "",
                     version = "",
-                    year = v.year,
-                    mileageKm = v.mileageKm,
-                    fuel = v.fuel,
-                    gearbox = v.gearbox,
-                    powerHp = v.powerHp,
+                    year = if (heuristic.hasYear) v.year else 0,
+                    mileageKm = if (heuristic.hasMileage) v.mileageKm else 0,
+                    fuel = if (heuristic.hasFuel) v.fuel else "À vérifier",
+                    gearbox = if (heuristic.hasGearbox) v.gearbox else "À vérifier",
+                    powerHp = if (heuristic.hasPower) v.powerHp else 0,
                     askingPrice = v.askingPrice,
                     originCountry = country,
                     location = v.location,
@@ -782,22 +924,25 @@ object LiveMarketplaceFetcher {
                     sellerPhone = cardPhone,
                     summary = text.take(130),
                     isCommercialOrUtility = isCommercialText(text)
-                )
+                ), method = "PORTAL_HTML")
             )
         }
         return out
     }
 
-    private fun buildListingFromSearchResult(
+        private fun buildListingFromSearchResult(
         idPrefix: String,
         title: String,
         url: String,
         snippet: String,
         fallbackCountry: String,
-        imageUrl: String = ""
+        imageUrl: String = "",
+        method: String = "SEARCH_SNIPPET",
+        publishedAtMs: Long = 0L
     ): LiveWebListing? {
         if (isEditorialOrNewsResult(url, title, snippet)) return null
         val domain = extractDomain(url)
+
         val platform = prettyPlatformName(domain, url)
         val country = inferCountryFromDomain(domain, fallbackCountry)
         val combined = "$title. $snippet"
@@ -805,18 +950,18 @@ object LiveMarketplaceFetcher {
         val v = heuristic.vehicle
         val extractedPhone = extractSellerPhone(combined)
 
-        return LiveWebListing(
+        return stampListing(LiveWebListing(
             id = "${idPrefix}_${url.hashCode()}",
             title = title.take(120),
             brand = v.brand.takeIf { it != "À préciser" } ?: title.split(" ").firstOrNull().orEmpty(),
             model = v.model.takeIf { it != "À préciser" } ?: "",
             version = "",
-            year = v.year,
-            mileageKm = v.mileageKm,
-            fuel = v.fuel,
-            gearbox = v.gearbox,
-            powerHp = v.powerHp,
-            askingPrice = v.askingPrice,
+            year = if (heuristic.hasYear) v.year else 0,
+            mileageKm = if (heuristic.hasMileage) v.mileageKm else 0,
+            fuel = if (heuristic.hasFuel) v.fuel else "À vérifier",
+            gearbox = if (heuristic.hasGearbox) v.gearbox else "À vérifier",
+            powerHp = if (heuristic.hasPower) v.powerHp else 0,
+            askingPrice = if (heuristic.hasPrice) v.askingPrice else 0.0,
             originCountry = country,
             location = v.location,
             sellerType = v.sellerType,
@@ -826,8 +971,9 @@ object LiveMarketplaceFetcher {
             imageUrl = imageUrl,
             sellerPhone = extractedPhone,
             summary = snippet.take(150).ifBlank { "Annonce trouvée sur $platform ($country)." },
-            isCommercialOrUtility = isCommercialText("$combined $domain")
-        )
+            isCommercialOrUtility = isCommercialText("$combined $domain"),
+            publishedAtMs = publishedAtMs
+        ), method = method, publishedAtMs = publishedAtMs)
     }
 
     suspend fun enrichMissingImages(
@@ -865,11 +1011,11 @@ object LiveMarketplaceFetcher {
 
         listings.map { item ->
             val found = fetchedById[item.id] ?: return@map item
-            item.copy(
+            ListingDataQuality.refreshConfidence(item.copy(
                 imageUrl = if (item.imageUrl.isBlank() && found.imageUrl.isNotBlank()) found.imageUrl else item.imageUrl,
                 sellerPhone = if (item.sellerPhone.isBlank() && found.phone.isNotBlank()) found.phone else item.sellerPhone,
                 sellerName = if (item.sellerName.isBlank() && found.sellerName.isNotBlank()) found.sellerName else item.sellerName
-            )
+            ))
         }
     }
 

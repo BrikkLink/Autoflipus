@@ -420,7 +420,7 @@ fun TerminalDashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isDiscreetClientMode) "DOSSIERS EN COURS" else "BÉNÉFICE NET CUMULÉ",
+                            text = if (isDiscreetClientMode) "DOSSIERS EN COURS" else "BÉNÉFICE RÉALISÉ (VENTES CLÔTURÉES)",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
@@ -439,6 +439,20 @@ fun TerminalDashboardScreen(
                         MiniStat("Négo", kpis.negotiatingCount.toString(), SignalOrange)
                         MiniStat("Vendus", kpis.soldCount.toString(), BullishGreen)
                     }
+                }
+                if (!isDiscreetClientMode && kpis.estimatedPipelinePotential != 0.0) {
+                    Text(
+                        text = "Potentiel pipeline estimé : +${ProfitabilityEngine.formatEuroInt(kpis.estimatedPipelinePotential)} € — estimation, pas un bénéfice garanti",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MarketCyan
+                    )
+                }
+                if (!isDiscreetClientMode && kpis.analyzedCount > 0) {
+                    Text(
+                        text = "Visites prévues : ${kpis.visitsPlannedCount} • En préparation : ${kpis.inPreparationCount} • En vente : ${kpis.forSaleCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
                 }
                 if (kpis.analyzedCount > 0 && !isDiscreetClientMode) {
                     PipelinePerformanceBar(kpis = kpis)

@@ -53,6 +53,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.example.domain.engine.ListingFreshness
+import com.example.domain.engine.OpportunityGrade
+import com.example.domain.engine.OpportunityRadarEngine
 import com.example.domain.engine.ProfitabilityEngine
 import com.example.domain.model.CrmStatus
 import com.example.domain.model.LiveWebListing
@@ -360,6 +363,11 @@ fun LiveWebListingCard(
     } else {
         null
     }
+    val opportunity = if (listing.askingPrice > 0.0) {
+        OpportunityRadarEngine.evaluateListing(listing, targetMarginPercent)
+    } else {
+        null
+    }
     TerminalCardContainer(
         modifier = modifier,
         borderColor = if (listing.isCommercialOrUtility) MarketCyan.copy(alpha = 0.45f) else TerminalBorder
@@ -573,6 +581,72 @@ fun LiveWebListingCard(
             )
         }
 
+        // Provenance, freshness and data confidence (never claim "verified").
+        Text(
+            text = buildString {
+                append(listing.sourcePlatform.ifBlank { "Source inconnue" })
+                append(" • ").append(ListingFreshness.freshnessLabel(listing))
+                append(" • Confiance ").append(listing.confidenceScore).append("/100 (")
+                append(listing.confidenceEnum.label).append(")")
+                if (listing.sourceCount > 1) append(" • +${listing.sourceCount - 1} autre(s) source(s)")
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("provenance_${listing.id}")
+        )
+        if (listing.isPossiblyExpired) {
+            Text(
+                text = "Absente du dernier scan : vérifier que l'annonce est toujours en ligne",
+                style = MaterialTheme.typography.labelSmall,
+                color = CautionAmber
+            )
+        }
+
+        if (!isDiscreetClientMode && opportunity != null) {
+            val (gradeColor, gradeContainer) = when (opportunity.grade) {
+                OpportunityGrade.EXCELLENTE_OPPORTUNITE -> BullishGreen to BullishGreenContainer
+                OpportunityGrade.OPPORTUNITE_INTERESSANTE -> MarketCyan to MarketCyanContainer
+                OpportunityGrade.A_NEGOCIER -> SignalOrange to SignalOrangeContainer
+                OpportunityGrade.RISQUE_ELEVE -> AlertRed to AlertRedContainer
+                OpportunityGrade.NON_RENTABLE -> TextSecondary to TerminalElevated
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                StatusPill(
+                    text = opportunity.grade.label,
+                    textColor = gradeColor,
+                    containerColor = gradeContainer,
+                    modifier = Modifier.testTag("opportunity_grade_${listing.id}")
+                )
+                Text(
+                    text = if (opportunity.marketEstimateBasis == "COMPARABLES") {
+                        "Médiane ${opportunity.comparablesCount} comparables"
+                    } else {
+                        "Estimation indicative (formule, sans comparables)"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (opportunity.risks.isNotEmpty()) {
+                Text(
+                    text = "Risques : ${opportunity.risks.take(2).joinToString(" ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CautionAmber,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         if (strategy != null) {
             Surface(
                 color = TerminalElevated,
@@ -613,7 +687,7 @@ fun LiveWebListingCard(
                             maxLines = 1
                         )
                         Text(
-                            text = "Prix naturel",
+                            text = "Prix naturel • estimé",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary,
                             maxLines = 1
