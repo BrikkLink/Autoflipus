@@ -21,13 +21,14 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & Licenses
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK Licenses & Prepare Environment
+      - name: Configure Android SDK & Prepare Keystore
         run: |
-          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK" >> "$GITHUB_ENV"
+          SDK_MGR="$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MGR" ]; then
+            yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
           fi
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
