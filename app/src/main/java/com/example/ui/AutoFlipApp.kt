@@ -103,6 +103,7 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.AutoFlipViewModel
 import com.example.ui.viewmodel.StreamState
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -145,14 +146,22 @@ private val allRailDestinations = listOf(
 
 @Composable
 fun AutoFlipApp() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val appContext = LocalContext.current.applicationContext
+    val isFirebaseReady = remember(appContext) { FirebaseApp.getApps(appContext).isNotEmpty() }
+    var currentUser by remember {
+        mutableStateOf(if (isFirebaseReady) Firebase.auth.currentUser else null)
+    }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(isFirebaseReady) {
+        if (!isFirebaseReady) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            Firebase.auth.addAuthStateListener(listener)
+            onDispose { Firebase.auth.removeAuthStateListener(listener) }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
@@ -165,7 +174,9 @@ fun AutoFlipApp() {
             userEmail = user?.email,
             isCloudSynced = isCloudSynced,
             onGoogleSignedIn = {
-                currentUser = Firebase.auth.currentUser
+                if (isFirebaseReady) {
+                    currentUser = Firebase.auth.currentUser
+                }
             }
         )
     }
