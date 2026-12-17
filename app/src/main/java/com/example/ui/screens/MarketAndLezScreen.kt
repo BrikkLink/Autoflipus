@@ -44,6 +44,7 @@ import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,10 +68,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.domain.engine.AdvancedProfitabilityEngine
 import com.example.domain.engine.LezAndImportEngine
 import com.example.domain.engine.LezStatus
+import com.example.domain.engine.ProfitabilityAssumptions
 import com.example.domain.engine.ProfitabilityEngine
 import com.example.domain.engine.ScenarioResult
+import com.example.domain.engine.VatRegime
 import com.example.ui.components.VehicleThumbnail
 import com.example.domain.model.Expense
 import com.example.domain.model.MarketComparable
@@ -710,6 +714,14 @@ private fun ProfitabilityCalculatorCard(
         ).estimatedCommissionEur.toInt().coerceAtLeast(1500)
         mutableStateOf(defaultComm.toString())
     }
+    // Advanced assumptions (VAT regime, capital, warranty, import) — all editable.
+    var vatRegimeName by remember(vehicle.id) {
+        mutableStateOf(AdvancedProfitabilityEngine.defaultAssumptions(vehicle).vatRegime.name)
+    }
+    var capitalDaysStr by remember(vehicle.id) { mutableStateOf("45") }
+    var capitalRateStr by remember(vehicle.id) { mutableStateOf("6") }
+    var warrantyStr by remember(vehicle.id) { mutableStateOf("0") }
+    var importStr by remember(vehicle.id) { mutableStateOf("0") }
 
     LaunchedEffect(vehicle.resalePrudent, vehicle.resaleRealistic, vehicle.resaleAmbitious) {
         if (vehicle.resalePrudent > 0) resalePrudent = vehicle.resalePrudent.toInt().toString()
@@ -736,6 +748,19 @@ private fun ProfitabilityCalculatorCard(
     )
 
     val report = ProfitabilityEngine.calculate(draftVehicle, vehicleExpenses)
+    val advancedAssumptions = ProfitabilityAssumptions(
+        vatRegime = VatRegime.fromRaw(vatRegimeName),
+        capitalDays = capitalDaysStr.toIntOrNull() ?: 45,
+        capitalAnnualRatePercent = capitalRateStr.toDoubleOrNull() ?: 6.0,
+        warrantyProvision = warrantyStr.toDoubleOrNull() ?: 0.0,
+        importCost = importStr.toDoubleOrNull() ?: 0.0,
+        targetMarginPercent = targetMarginPercent
+    )
+    val advancedReport = AdvancedProfitabilityEngine.calculate(
+        vehicle = draftVehicle,
+        extraExpenses = vehicleExpenses,
+        assumptions = advancedAssumptions
+    )
     val askingVal = asking.toDoubleOrNull() ?: 0.0
     val desiredCommVal = desiredCommissionStr.toDoubleOrNull() ?: 1500.0
     val knownFeesTotal = (report.totalFeesAndRepairs + report.sellingFees).takeIf { it > 0.0 }
@@ -954,6 +979,123 @@ private fun ProfitabilityCalculatorCard(
                     color = TextSecondary
                 )
             }
+        }
+
+        // Advanced dealer analysis: VAT regime, confirmed vs estimated vs unknown, capital cost
+        TerminalCardContainer(borderColor = MarketCyan.copy(alpha = 0.45f)) {
+            Text(
+                text = "Analyse avancée : TVA, capital & coûts confirmés / estimés / inconnus",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VatRegime.entries.forEach { regime ->
+                    FilterChip(
+                        selected = vatRegimeName == regime.name,
+                        onClick = { vatRegimeName = regime.name },
+                        label = {
+                            Text(
+                                when (regime) {
+                                    VatRegime.MARGIN -> "Régime marge"
+                                    VatRegime.STANDARD_DEDUCTIBLE -> "TVA standard"
+                                    VatRegime.EXEMPT -> "Hors TVA"
+                                    VatRegime.UNKNOWN -> "À confirmer"
+                                }
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MarketCyanContainer,
+                            selectedLabelColor = MarketCyan
+                        )
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = capitalDaysStr,
+                    onValueChange = { capitalDaysStr = it.filter(Char::isDigit).take(3) },
+                    label = { Text("Jours immobil.", style = MaterialTheme.typography.labelSmall) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = capitalRateStr,
+                    onValueChange = { capitalRateStr = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
+                    label = { Text("Taux/an %", style = MaterialTheme.typography.labelSmall) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = warrantyStr,
+                    onValueChange = { warrantyStr = it.filter(Char::isDigit).take(6) },
+                    label = { Text("Provision garantie €", style = MaterialTheme.typography.labelSmall) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = importStr,
+                    onValueChange = { importStr = it.filter(Char::isDigit).take(6) },
+                    label = { Text("Frais import €", style = MaterialTheme.typography.labelSmall) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(color = TerminalElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Coûts confirmés", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Text(
+                            text = "${ProfitabilityEngine.formatEuroInt(advancedReport.confirmedCosts)} €",
+                            style = MaterialTheme.typography.titleMedium.merge(TerminalMonoNumberStyle),
+                            color = BullishGreen
+                        )
+                    }
+                }
+                Surface(color = TerminalElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Coûts estimés", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Text(
+                            text = "${ProfitabilityEngine.formatEuroInt(advancedReport.estimatedCosts)} €",
+                            style = MaterialTheme.typography.titleMedium.merge(TerminalMonoNumberStyle),
+                            color = CautionAmber
+                        )
+                    }
+                }
+            }
+
+            if (advancedReport.unknownCategories.isNotEmpty()) {
+                Text(
+                    text = "Coûts inconnus (non chiffrés) : ${advancedReport.unknownCategories.joinToString(" • ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CautionAmber
+                )
+            }
+            Text(
+                text = "Immobilisation du capital : ${advancedReport.capitalDays} j → ${ProfitabilityEngine.formatEuroInt(advancedReport.financingCost)} € • Marge réaliste nette de TVA : ${ProfitabilityEngine.formatEuroInt(advancedReport.realistic.netMargin)} € (ROI ${String.format("%.1f %%", advancedReport.realistic.roiPercent)})",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextPrimary
+            )
+            Text(
+                text = "Achat cible : ${ProfitabilityEngine.formatEuroInt(advancedReport.targetBuyPrice)} € • Achat max recommandé : ${ProfitabilityEngine.formatEuroInt(advancedReport.maxBuyPrice)} €",
+                style = MaterialTheme.typography.labelMedium,
+                color = SignalOrange
+            )
+            Text(text = advancedReport.vatNote, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text(text = advancedReport.assumptionsNote, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         }
 
         TerminalCardContainer {

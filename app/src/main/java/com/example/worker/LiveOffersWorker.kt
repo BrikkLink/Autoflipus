@@ -1,6 +1,7 @@
 package com.example.worker
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -8,11 +9,14 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.data.alerts.SavedSearchAlertRunner
+import com.example.data.alerts.SavedSearchStore
 import com.example.data.marketplace.LiveMarketplaceFetcher
 import com.example.domain.engine.ProfitabilityEngine
 import com.example.notifications.OfferNotificationManager
 import java.util.concurrent.TimeUnit
 
+/** Legacy single "Veille Live" watch kept for backward compatibility. */
 object LiveWatchPrefs {
     private const val PREF_NAME = "autoflip_live_watch"
     private const val KEY_ENABLED = "watch_enabled"
@@ -85,18 +89,35 @@ object LiveWatchPrefs {
 object LiveOffersScheduler {
     private const val UNIQUE_WORK_NAME = "autoflip_background_live_watch"
 
-    fun scheduleBackgroundWatch(context: Context, enabled: Boolean) {
-        val workManager = WorkManager.getInstance(context.applicationContext)
-        if (!enabled) {
-            workManager.cancelUniqueWork(UNIQUE_WORK_NAME)
-            return
+    /** Keeps the periodic worker in sync with the legacy watch and saved searches. */
+    fun scheduleBackgroundWatch(context: Context, legacyEnabled: Boolean) {
+        if (legacyEnabled || SavedSearchStore.hasActiveSearches(context)) {
+            enqueuePeriodic(context)
+        } else {
+            cancel(context)
         }
+    }
+
+    /** Call after saving, editing, enabling or deleting a saved search. */
+    fun scheduleIfNeeded(context: Context) {
+        if (LiveWatchPrefs.isEnabled(context) || SavedSearchStore.hasActiveSearches(context)) {
+            enqueuePeriodic(context)
+        } else {
+            cancel(context)
+        }
+    }
+
+    private fun enqueuePeriodic(context: Context) {
+        val workManager = WorkManager.getInstance(context.applicationContext)
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
+        // 15 min is the Android minimum for periodic work. Each saved search has its own
+        // frequency timer checked inside the worker (15 min / 1 h / 6 h / 24 h).
         val request = PeriodicWorkRequestBuilder<LiveOffersWorker>(15, TimeUnit.MINUTES)
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
 
         workManager.enqueueUniquePeriodicWork(
@@ -104,6 +125,10 @@ object LiveOffersScheduler {
             ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
+    }
+
+    private fun cancel(context: Context) {
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
     }
 }
 
@@ -113,9 +138,22 @@ class LiveOffersWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (!LiveWatchPrefs.isEnabled(applicationContext)) {
-            return Result.success()
+        var shouldRetry = false
+
+        if (LiveWatchPrefs.isEnabled(applicationContext)) {
+            val legacyRetry = runCatching { runLegacyWatch() }.getOrDefault(true)
+            if (legacyRetry) shouldRetry = true
         }
+
+        val summary = runCatching {
+            SavedSearchAlertRunner.runDue(applicationContext, System.currentTimeMillis())
+        }.getOrNull()
+        if (summary == null || summary.hasRetryableFailure) shouldRetry = true
+
+        return if (shouldRetry && runAttemptCount < 3) Result.retry() else Result.success()
+    }
+
+    private suspend fun runLegacyWatch(): Boolean {
         val result = LiveMarketplaceFetcher.fetchMultiSiteListings(
             query = LiveWatchPrefs.readQuery(applicationContext),
             countryFilter = LiveWatchPrefs.readCountry(applicationContext),
@@ -123,7 +161,7 @@ class LiveOffersWorker(
             includeCommercial = LiveWatchPrefs.readIncludeCommercial(applicationContext)
         )
 
-        val searchResult = result.getOrNull() ?: return Result.retry()
+        val searchResult = result.getOrNull() ?: return true
         val seen = LiveWatchPrefs.readSeenUrls(applicationContext).toMutableSet()
         val listings = searchResult.listings
 
@@ -132,7 +170,7 @@ class LiveOffersWorker(
                 applicationContext,
                 listings.map { it.listingUrl.substringBefore("?").lowercase() }.toSet()
             )
-            return Result.success()
+            return false
         }
 
         val fresh = listings.filter {
@@ -161,6 +199,6 @@ class LiveOffersWorker(
                 listingUrl = top.listingUrl
             )
         }
-        return Result.success()
+        return false
     }
 }

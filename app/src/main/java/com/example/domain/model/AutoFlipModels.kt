@@ -119,6 +119,53 @@ enum class NotificationSeverity {
     }
 }
 
+enum class DataConfidence(val label: String) {
+    HIGH("Confiance élevée"),
+    MEDIUM("Confiance moyenne"),
+    LOW("Confiance faible");
+
+    companion object {
+        fun fromScore(score: Int): DataConfidence = when {
+            score >= 75 -> HIGH
+            score >= 50 -> MEDIUM
+            else -> LOW
+        }
+    }
+}
+
+enum class SourceStatus(val label: String) {
+    OK("OK"),
+    EMPTY("Aucun résultat"),
+    HTTP_ERROR("Erreur HTTP"),
+    NETWORK_ERROR("Réseau indisponible"),
+    PARSE_ERROR("Extraction impossible");
+
+    val isFailure: Boolean
+        get() = this != OK
+}
+
+/** Provenance of one listing observation (one source, one retrieval time, one extraction method). */
+data class ListingProvenance(
+    val sourcePlatform: String,
+    val sourceDomain: String = "",
+    val listingUrl: String = "",
+    val retrievedAtMs: Long = 0L,
+    val extractionMethod: String = "UNKNOWN",
+    val confidenceScore: Int = 0
+)
+
+/** Per-source outcome of a multi-site fetch. Failed sources never fail the whole search. */
+data class SourceFetchReport(
+    val sourceId: String,
+    val label: String,
+    val country: String,
+    val status: SourceStatus,
+    val resultCount: Int = 0,
+    val httpCode: Int? = null,
+    val message: String = "",
+    val durationMs: Long = 0L
+)
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -392,7 +439,7 @@ data class LiveWebListing(
     val brand: String,
     val model: String,
     val version: String = "",
-    val year: Int = 2020,
+    val year: Int = 0,
     val mileageKm: Int = 0,
     val fuel: String = "À vérifier",
     val gearbox: String = "À vérifier",
@@ -409,8 +456,38 @@ data class LiveWebListing(
     val sellerName: String = "",
     val summary: String = "",
     val isCommercialOrUtility: Boolean = false,
-    val isFreshDrop: Boolean = false
+    val isFreshDrop: Boolean = false,
+    /** Epoch millis when this listing was fetched from the source. 0 = unknown. */
+    val retrievedAtMs: Long = 0L,
+    /** 0..100 score based on extraction method and how many facts were really extracted. */
+    val confidenceScore: Int = 55,
+    /** How the facts were read: JSON_LD, NEXT_DATA, PORTAL_HTML, SEARCH_RSS, SEARCH_SNIPPET, AI_SEARCH, MANUAL... */
+    val extractionMethod: String = "UNKNOWN",
+    /** Optional source publication date (RSS pubDate, JSON-LD datePosted). 0 = unknown. */
+    val publishedAtMs: Long = 0L,
+    /** Other source observations merged into this listing by the deduplication engine. */
+    val alternativeSources: List<ListingProvenance> = emptyList(),
+    /** True when the listing was present on an earlier same-query scan and missing from the latest one. */
+    val isPossiblyExpired: Boolean = false
 ) {
+    val confidenceEnum: DataConfidence
+        get() = DataConfidence.fromScore(confidenceScore)
+
+    val hasReliableStructuredData: Boolean
+        get() = extractionMethod in listOf("JSON_LD", "NEXT_DATA", "STRUCTURED_API")
+
+    val sourceCount: Int
+        get() = 1 + alternativeSources.size
+
+    fun provenance(): ListingProvenance = ListingProvenance(
+        sourcePlatform = sourcePlatform,
+        sourceDomain = sourceDomain,
+        listingUrl = listingUrl,
+        retrievedAtMs = retrievedAtMs,
+        extractionMethod = extractionMethod,
+        confidenceScore = confidenceScore
+    )
+
     fun toVehicle(targetMarginPercent: Double = 15.0): Vehicle {
         val safeOrigin = if (originCountry.uppercase() in listOf("BE", "FR", "DE")) originCountry.uppercase() else "OTHER"
         val safeAsking = askingPrice.coerceAtLeast(0.0)
@@ -427,7 +504,7 @@ data class LiveWebListing(
             brand = brand.ifBlank { title.split(" ").firstOrNull() ?: "Véhicule" },
             model = model.ifBlank { title.split(" ").drop(1).take(2).joinToString(" ").ifBlank { "Modèle" } },
             version = version,
-            year = year.coerceIn(1990, 2027),
+            year = if (year in 1950..2035) year else 2020,
             mileageKm = mileageKm.coerceAtLeast(0),
             fuel = fuel.ifBlank { "À vérifier" },
             powerHp = powerHp.coerceAtLeast(0),
@@ -447,9 +524,13 @@ data class LiveWebListing(
             sellerName = sellerName,
             missingFields = buildList {
                 if (askingPrice <= 0.0) add("Prix demandé")
+                if (year !in 1950..2035) add("Année")
                 if (mileageKm <= 0) add("Kilométrage")
                 add("VIN (17 caractères)")
                 add("Norme Euro")
+                if (extractionMethod in listOf("AI_SEARCH", "SEARCH_SNIPPET", "SEARCH_RSS", "UNKNOWN")) {
+                    add("Données à confirmer sur l'annonce d'origine")
+                }
             }
         )
     }
@@ -459,6 +540,8 @@ data class LiveWebSearchResult(
     val queryUsed: String,
     val listings: List<LiveWebListing>,
     val verifiedWebSources: List<String>,
-    val searchQueriesExecuted: List<String>
+    val searchQueriesExecuted: List<String>,
+    val sourceReports: List<SourceFetchReport> = emptyList(),
+    val duplicatesMerged: Int = 0
 )
 

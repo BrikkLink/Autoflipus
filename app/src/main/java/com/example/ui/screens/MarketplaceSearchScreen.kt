@@ -63,6 +63,7 @@ import com.example.domain.marketplace.MarketplaceRegistry
 import com.example.domain.marketplace.SearchFilters
 import com.example.domain.model.LiveWebListing
 import com.example.domain.model.LiveWebSearchResult
+import com.example.domain.model.SourceStatus
 import com.example.ui.components.EmptyTerminalState
 import com.example.ui.components.LiveWebListingCard
 import com.example.ui.components.SectionHeader
@@ -330,6 +331,16 @@ fun MarketplaceSearchScreen(
             }
         }
 
+        // Saved searches & automatic alerts
+        item {
+            SavedSearchesSection(
+                query = query,
+                countryFilter = countryFilter,
+                maxBudget = maxBudget,
+                includeCommercial = includeCommercial
+            )
+        }
+
         // Live Listings Feed
         when (liveListingsState) {
             is AiTaskState.Idle -> Unit
@@ -404,6 +415,14 @@ fun MarketplaceSearchScreen(
                             )
                         }
 
+                        if (result.duplicatesMerged > 0) {
+                            Text(
+                                text = "${result.duplicatesMerged} doublon(s) fusionné(s) entre sources (même annonce ou véhicule similaire)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+
                         if (siteCounts.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
@@ -460,6 +479,51 @@ fun MarketplaceSearchScreen(
                             targetMarginPercent = targetMarginPercent,
                             isDiscreetClientMode = isDiscreetClientMode
                         )
+                    }
+                }
+
+                if (result.sourceReports.isNotEmpty()) {
+                    item {
+                        val okCount = result.sourceReports.count { it.status == SourceStatus.OK }
+                        val failed = result.sourceReports.filter { it.status != SourceStatus.OK && it.status != SourceStatus.EMPTY }
+                        val empty = result.sourceReports.filter { it.status == SourceStatus.EMPTY }
+                        TerminalCardContainer(borderColor = if (failed.isNotEmpty()) AlertRed.copy(alpha = 0.45f) else TerminalBorder) {
+                            val sourceSummary = buildString {
+                                append("État des sources : $okCount/${result.sourceReports.size} avec résultats")
+                                if (failed.isNotEmpty()) append(" • ${failed.size} en échec")
+                                if (empty.isNotEmpty()) append(" • ${empty.size} sans résultat")
+                            }
+                            Text(
+                                text = sourceSummary,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (failed.isNotEmpty()) AlertRed else TextSecondary
+                            )
+                            result.sourceReports.forEach { report ->
+                                val color = when (report.status) {
+                                    SourceStatus.OK -> BullishGreen
+                                    SourceStatus.EMPTY -> TextSecondary
+                                    else -> AlertRed
+                                }
+                                Text(
+                                    text = buildString {
+                                        append("• ").append(report.label).append(" [").append(report.country).append("] — ")
+                                        append(report.status.label)
+                                        if (report.status == SourceStatus.OK || report.status == SourceStatus.EMPTY) {
+                                            append(" (${report.resultCount})")
+                                        }
+                                        report.httpCode?.let { append(" HTTP ").append(it) }
+                                        if (report.message.isNotBlank()) append(" — ").append(report.message.take(90))
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = color
+                                )
+                            }
+                            Text(
+                                text = "Les sources en échec n'empêchent pas l'affichage des autres résultats. La date de récupération et la confiance de chaque annonce figurent sur sa carte.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
                     }
                 }
 

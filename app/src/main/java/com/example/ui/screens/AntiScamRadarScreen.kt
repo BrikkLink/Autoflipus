@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.engine.AntiScamRadarEngine
+import com.example.domain.engine.FindingStatus
 import com.example.domain.engine.ScamFlag
 import com.example.domain.model.RiskAssessment
 import com.example.domain.model.RiskLevel
@@ -123,6 +124,18 @@ fun AntiScamRadarScreen(
                 )
         }
         val eval = AntiScamRadarEngine.evaluate(activeFlags.toSet(), checksForVehicle)
+        val antiScamReport = AntiScamRadarEngine.analyze(
+            vehicle = selectedVehicle,
+            rawListingText = buildString {
+                append(selectedVehicle.displayTitle).append(' ')
+                append(selectedVehicle.sourcePlatform).append(' ')
+                append(selectedVehicle.location).append(' ')
+                append(selectedVehicle.missingFields.joinToString(" "))
+            },
+            marketMedianPrice = null,
+            checks = checksForVehicle,
+            activeFlagsOverride = activeFlags.toSet()
+        )
 
         val (scoreColor, scoreContainer) = when (eval.riskLevel) {
             RiskLevel.LOW -> BullishGreen to BullishGreenContainer
@@ -232,6 +245,70 @@ fun AntiScamRadarScreen(
                     }
                 }
             }
+        }
+
+        // Risk table: risk, evidence, severity, verification to do, status
+        item {
+            SectionHeader(
+                title = "Tableau des risques",
+                subtitle = "Risque détecté • preuve • gravité • vérification à effectuer • statut"
+            )
+        }
+
+        items(
+            antiScamReport.findings,
+            key = { "finding_${selectedVehicle.id}_${it.key}" }
+        ) { finding ->
+            val (fg, bg) = when (finding.status) {
+                FindingStatus.ANOMALY_DETECTED -> AlertRed to AlertRedContainer
+                FindingStatus.UNVERIFIED -> CautionAmber to CautionAmberContainer
+                FindingStatus.VERIFIED -> BullishGreen to BullishGreenContainer
+            }
+            Surface(
+                color = TerminalElevated,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, fg.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("risk_finding_${finding.key}")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = finding.risk,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(text = finding.status.label, textColor = fg, containerColor = bg)
+                    }
+                    Text(
+                        text = "Preuve / élément : ${finding.evidence}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "Gravité : ${finding.severity.label} • Vérification : ${finding.verificationToDo}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fg
+                    )
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = antiScamReport.disclaimer,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
         }
 
         // 9-point Verification Checklist

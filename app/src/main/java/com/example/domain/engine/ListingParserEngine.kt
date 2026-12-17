@@ -8,7 +8,14 @@ import org.json.JSONObject
 data class ParsedListingDraft(
     val vehicle: Vehicle,
     val detectedScamHints: List<String>,
-    val extractionSource: String
+    val extractionSource: String,
+    /** True only when the value was really found in the text (never defaulted). */
+    val hasYear: Boolean = true,
+    val hasMileage: Boolean = true,
+    val hasPrice: Boolean = true,
+    val hasPower: Boolean = true,
+    val hasFuel: Boolean = true,
+    val hasGearbox: Boolean = true
 )
 
 object ListingParserEngine {
@@ -42,15 +49,29 @@ object ListingParserEngine {
                 .joinToString(" ")
         } else ""
 
-        val yearMatch = Regex("\\b(19[8-9]\\d|20[0-2]\\d)\\b").find(text)
-        val year = yearMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val explicitYear = Regex(
+            "(?:ann[eé]e|mise en circulation|first registration|erste zulassung|baujahr|bj|jaar|year)\\D{0,12}((?:19[8-9]|20[0-2])\\d)",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val monthYear = Regex("\\b(?:0[1-9]|1[0-2])/((?:19[8-9]|20[0-2])\\d)\\b").find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val looseYear = Regex("\\b(19[8-9]\\d|20[0-2]\\d)\\b").findAll(text).firstOrNull { m ->
+            val after = text.substring(m.range.last + 1).trimStart().lowercase()
+            !after.startsWith("km") && !after.startsWith("€") && !after.startsWith("eur")
+        }?.groupValues?.get(1)?.toIntOrNull()
+        val year = explicitYear ?: monthYear ?: looseYear ?: 0
 
-        val kmMatch = Regex("(\\d{1,3}(?:[\\s.,']?\\d{3})+)\\s*km\\b", RegexOption.IGNORE_CASE).find(text)
+        val kmRegex = Regex("(\\d{1,3}(?:[\\s.,']\\d{3})+|\\d{4,7})\\s*(?:km|kilom[eè]tres?|kilometer)\\b", RegexOption.IGNORE_CASE)
+        val kmMatch = kmRegex.find(text)
         val km = kmMatch?.groupValues?.get(1)?.replace(Regex("[^\\d]"), "")?.toIntOrNull() ?: 0
 
-        val priceMatch = Regex("(\\d{1,3}(?:[\\s.,']?\\d{3})+)\\s*(?:€|eur(?!\\w))", RegexOption.IGNORE_CASE).find(text)
-            ?: Regex("(?:€|\\beur)\\s*(\\d{1,3}(?:[\\s.,']?\\d{3})+)", RegexOption.IGNORE_CASE).find(text)
-        val askingPrice = priceMatch?.groupValues?.get(1)?.replace(Regex("[^\\d]"), "")?.toDoubleOrNull() ?: 0.0
+        val priceNumber = "(\\d{1,3}(?:[\\s.,']\\d{3})+|\\d{3,7})"
+        val priceBefore = Regex("$priceNumber\\s*(?:€|eur(?!\\w)|euros?)", RegexOption.IGNORE_CASE).find(text)
+        val priceAfter = Regex("(?:€|\\beur(?:os)?|prix|preis|prijs)\\s*$priceNumber", RegexOption.IGNORE_CASE).find(text)
+        val askingPrice = (priceBefore ?: priceAfter)?.groupValues?.get(1)
+            ?.replace(Regex("[^\\d]"), "")
+            ?.toDoubleOrNull()
+            ?.takeIf { it in 300.0..5_000_000.0 }
+            ?: 0.0
 
         val powerMatch = Regex("\\b(\\d{2,4})\\s*(?:ch|cv|hp|ps)\\b", RegexOption.IGNORE_CASE).find(text)
         val powerHp = powerMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -133,7 +154,13 @@ object ListingParserEngine {
         return ParsedListingDraft(
             vehicle = vehicle,
             detectedScamHints = emptyList(),
-            extractionSource = "Analyse locale structurée"
+            extractionSource = "Analyse locale structurée",
+            hasYear = year in 1950..2035,
+            hasMileage = km > 0,
+            hasPrice = askingPrice > 0.0,
+            hasPower = powerHp > 0,
+            hasFuel = fuel.isNotBlank(),
+            hasGearbox = gearbox.isNotBlank()
         )
     }
 
